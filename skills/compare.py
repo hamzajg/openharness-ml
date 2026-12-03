@@ -104,8 +104,29 @@ def main():
         ap.error("--exp or --export required")
 
     repo_root = os.path.abspath(args.repo_root)
-    exp_name, per_run = collect_samples(repo_root, args.exp, args.export,
-                                        [args.baseline] + args.candidate)
+    baseline_is_file = args.baseline.endswith(".json") or os.path.isfile(args.baseline)
+    if baseline_is_file:
+        # baseline is a standalone metrics.json (e.g. baselines/<name>/metrics.json)
+        bpath = args.baseline if os.path.isabs(args.baseline) else os.path.join(repo_root, args.baseline)
+        try:
+            with open(bpath) as f:
+                bmetrics = {k: v for k, v in json.load(f).items()
+                            if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"error: cannot read baseline metrics {bpath}: {e}", file=sys.stderr)
+            return 2
+        exp_name = args.exp or os.path.basename(os.path.dirname(bpath))
+        per_run = {"<baseline-file>": {"dir": bpath, "metrics": bmetrics}}
+        for rid in args.candidate:
+            rd = find_run_dir(repo_root, exp_name, rid)
+            if not rd:
+                print(f"error: run not found: experiments/{exp_name}/runs/{rid}", file=sys.stderr)
+                return 2
+            per_run[rid] = {"dir": rd, "metrics": load_run_metrics(rd)}
+        args.baseline = "<baseline-file>"
+    else:
+        exp_name, per_run = collect_samples(repo_root, args.exp, args.export,
+                                            [args.baseline] + args.candidate)
     if args.baseline not in per_run:
         print(f"error: baseline run not found: {args.baseline}", file=sys.stderr)
         return 2

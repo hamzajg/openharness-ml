@@ -281,15 +281,16 @@ def derive(expd, state, gates, disk_runs, mutate=False):
 
     if st == "TRAIN":
         completed = [r for r, d in disk_runs.items() if d["completed"]]
-        unrecorded = [r for r in completed
-                      if not any(x.get("run_id") == r for x in state.get("runs", []))]
-        if unrecorded:
-            r = unrecorded[0]
+        peak = [r for r in completed
+                if r not in state.get("evaluated", [])]
+        if peak:
+            r = peak[0]
             status = disk_runs[r]["status"]
             warn = f" (status={status} — UNVERIFIED runs cannot support claims)" if status == "UNVERIFIED" else ""
             blockers = gate_blockers(state, gates, "evaluate")
             if blockers:
                 return "GATE: " + "; ".join(f"{g} ({t})" for g, t in blockers) + " — resolve before evaluation", None
+            state.setdefault("evaluated", []).append(r)
             return f"EVALUATE: run {r} finished{warn} — compare vs baseline, write EVALUATION.md", "EVALUATE"
         pending = [r for r, d in disk_runs.items() if d["configured"] and not d["completed"]]
         if pending:
@@ -306,10 +307,15 @@ def derive(expd, state, gates, disk_runs, mutate=False):
         blockers = gate_blockers(state, gates, "record")
         if blockers:
             return "GATE: " + "; ".join(f"{g} ({t})" for g, t in blockers) + " — resolve before recording", None
-        eval_md = os.path.join(expd, "EVALUATION.md")
-        if os.path.isfile(eval_md) and os.path.getsize(eval_md) > 0:
-            return "RECORD: EVALUATION.md present — register runs via track.py and `oracle.py record`", "RECORD"
-        return "EVALUATE: compare runs vs baseline (`compare.py`, `/eval`) and write EVALUATION.md", None
+        eval_path = os.path.join(expd, "EVALUATION.md")
+        eval_text = read_text(eval_path)
+        completed_ids = {r for r, d in disk_runs.items() if d["completed"]}
+        # EVALUATION.md must cite every completed run-id (evidence-bundle rule)
+        uncited = sorted(r for r in completed_ids if r not in eval_text)
+        if os.path.isfile(eval_path) and os.path.getsize(eval_path) > 0 and not uncited:
+            return "RECORD: EVALUATION.md cites all runs — register via track.py and `oracle.py record`", "RECORD"
+        missing = ", ".join(uncited) if uncited else "EVALUATION.md"
+        return f"EVALUATE: cite run(s) {missing} in EVALUATION.md (`compare.py`, `/eval`) — every claim needs a run-id", None
 
     if st == "RECORD":
         blockers = gate_blockers(state, gates, "decide")

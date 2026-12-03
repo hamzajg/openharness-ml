@@ -30,3 +30,4 @@ env/
 # outputs belong in artifacts/)
 experiments/*/runs/*/artifacts/
 experiments/*/tune/*.tmp
+sources/

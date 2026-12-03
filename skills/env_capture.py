@@ -167,6 +167,18 @@ def build_provenance(args):
             entry["size_bytes"] = os.path.getsize(path)
         elif os.path.isdir(path):
             entry["sha256"] = dir_hash(path)
+            # Frozen datasets carry CONTRACT.json with the authoritative
+            # content hash (computed over data files at freeze time).
+            contract_path = os.path.join(path, "CONTRACT.json")
+            if os.path.isfile(contract_path):
+                try:
+                    with open(contract_path) as cf:
+                        c = json.load(cf)
+                    if c.get("content_sha256"):
+                        entry["sha256"] = c["content_sha256"]
+                        entry["contract"] = contract_path
+                except (OSError, json.JSONDecodeError):
+                    pass
         else:
             entry["sha256"] = None
             entry["error"] = "path not found"

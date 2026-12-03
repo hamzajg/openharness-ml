@@ -112,8 +112,17 @@ def main():
     run_id = args.run_id or f"{utc_now()}-{hashlib.sha256(repr(args.entrypoint).encode()).hexdigest()[:6]}"
     run_dir = os.path.join(exp_dir, "runs", run_id)
     if os.path.exists(run_dir):
-        print(f"error: run dir already exists: {run_dir}", file=sys.stderr)
-        return 2
+        # Adopt a CONFIGURE-stage dir (has config.yaml, no manifest yet);
+        # refuse to re-run a completed run.
+        if os.path.isfile(os.path.join(run_dir, "manifest.json")):
+            print(f"error: run already completed: {run_dir}", file=sys.stderr)
+            return 2
+        if not os.path.isfile(os.path.join(run_dir, "config.yaml")):
+            print(f"error: run dir exists without config.yaml: {run_dir}", file=sys.stderr)
+            return 2
+    else:
+        os.makedirs(os.path.join(run_dir, "logs"), exist_ok=True)
+        os.makedirs(os.path.join(run_dir, "plots"), exist_ok=True)
     os.makedirs(os.path.join(run_dir, "logs"), exist_ok=True)
     os.makedirs(os.path.join(run_dir, "plots"), exist_ok=True)
 
@@ -121,7 +130,9 @@ def main():
     config_src = args.config or os.path.join(run_dir, "config.yaml")
     if args.config:
         import shutil
-        shutil.copyfile(args.config, os.path.join(run_dir, "config.yaml"))
+        dst = os.path.join(run_dir, "config.yaml")
+        if os.path.abspath(args.config) != os.path.abspath(dst):
+            shutil.copyfile(args.config, dst)
     frozen_config = os.path.join(run_dir, "config.yaml")
     if not os.path.isfile(frozen_config):
         with open(frozen_config, "w") as f:
