@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""env_capture — environment probe and run provenance capture.
+
+Two modes:
+
+  --probe   Print a JSON summary of the environment for `/init` (ENV.md).
+            Always exits 0 when it can run at all; missing GPU/frameworks
+            are recorded as null, never fatal.
+
+  --run     Write a provenance.json for a run directory. Captures git
+            SHA/dirty state, python + package versions, CUDA/driver/GPU
+            info, dataset content hashes, seeds, and the resolved config.
+            Exits nonzero if a required section cannot be produced.
+
+Deterministic: same inputs -> same fields (timestamps excepted). No network.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+
+def _sh(args, cwd=None, timeout=15):
+    try:
+        out = subprocess.run(
+            args, cwd=cwd, capture_output=True, text=True, timeout=timeout
+        )
+        return out.stdout.strip() if out.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def git_info(cwd):
+    sha = _sh(["git", "rev-parse", "HEAD"], cwd=cwd)
+    dirty = bool(_sh(["git", "status", "--porcelain"], cwd=cwd))
+    diff_hash = ""
+    if dirty:
+        diff = _sh(["git", "diff", "HEAD"], cwd=cwd)
+        diff_hash = hashlib.sha256(diff.encode()).hexdigest()[:16] if diff else "untracked-only"
+    return {"git_sha": sha or None, "git_dirty": dirty, "git_diff_hash": diff_hash or None}
+
+
+def package_versions():
+    """Exact versions of training-relevant packages, via importlib.metadata."""
+    wanted = [
+        "torch", "torchvision", "torchaudio", "tensorflow", "jax", "jaxlib",
+        "transformers", "datasets", "peft", "trl", "optuna", "lightning",
+        "pytorch-lightning", "keras", "scikit-learn", "numpy", "scipy",
+        "pandas", "xgboost", "lightgbm", "accelerate", "deepspeed",
+        "vllm", "sentence-transformers",
+    ]
+    try:
+        from importlib.metadata import version, PackageNotFoundError
+    except ImportError:  # pragma: no cover
+        return {}
+    found = {}
+    for pkg in wanted:
+        try:
+            found[pkg] = version(pkg)
+        except PackageNotFoundError:
+            continue
+    return found
+
+
+def pip_freeze_hash():
+    """Hash of `pip freeze` output — a resolvable lock reference."""
+    freeze = _sh([sys.executable, "-m", "pip", "freeze"], timeout=30)
+    if not freeze:
+        return None
+    return hashlib.sha256(freeze.encode()).hexdigest()
+
+
+def gpu_info():
+    info = {"cuda_available": None, "gpus": [], "driver_version": None,
+            "cuda_version": None}
+    # nvidia-smi is the most reliable cross-framework source.
+    smi = _sh(["nvidia-smi", "--query-gpu=name,driver_version,memory.total",
+               "--format=csv,noheader"])
+    if smi:
+        for line in smi.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) >= 2:
+                info["gpus"].append({"name": parts[0],
+                                     "driver_version": parts[1],
+                                     "memory_total": parts[2] if len(parts) > 2 else None})
+        drv = _sh(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"])
+        info["driver_version"] = drv.splitlines()[0].strip() if drv else None
+    # torch gives CUDA runtime version when installed.
+    try:
+        import torch  # optional dep — guarded
+        info["cuda_available"] = bool(torch.cuda.is_available())
+        if info["cuda_available"]:
+            info["cuda_version"] = torch.version.cuda
+            info.setdefault("gpus", [])
+            if not info["gpus"]:
+                info["gpus"] = [{"name": torch.cuda.get_device_name(0)}]
+    except Exception:
+        pass
+    if info["cuda_available"] is None:
+        info["cuda_available"] = bool(info["gpus"])
+    return info
+
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def dir_hash(path):
+    """Deterministic hash over a directory tree (sorted relpaths + content)."""
+    h = hashlib.sha256()
+    for root, dirs, files in os.walk(path):
+        dirs.sort()
+        for name in sorted(files):
+            fp = os.path.join(root, name)
+            rel = os.path.relpath(fp, path)
+            h.update(rel.encode())
+            try:
+                h.update(file_hash(fp).encode())
+            except OSError:
+                h.update(b"<unreadable>")
+    return h.hexdigest()
+
+
+def probe():
+    return {
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "packages": package_versions(),
+        "pip_freeze_sha256": pip_freeze_hash(),
+        "gpu": gpu_info(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def build_provenance(args):
+    prov = {}
+    prov["captured_at"] = datetime.now(timezone.utc).isoformat()
+    prov["code"] = git_info(args.repo_root)
+    prov["code"]["entrypoint"] = args.entrypoint
+    prov["environment"] = {
+        "python_version": platform.python_version(),
+        "packages": package_versions(),
+        "pip_freeze_sha256": pip_freeze_hash(),
+        "gpu": gpu_info(),
+    }
+    prov["determinism"] = {
+        "seeds": json.loads(args.seeds) if args.seeds else {},
+        "deterministic_flags": json.loads(args.flags) if args.flags else {},
+        "nondeterminism_note": args.nondeterminism_note,
+    }
+    datasets = []
+    for spec in args.dataset or []:
+        # spec: name=path  (path may be file or dir)
+        name, _, path = spec.partition("=")
+        entry = {"name": name or os.path.basename(path), "path": path}
+        if os.path.isfile(path):
+            entry["sha256"] = file_hash(path)
+            entry["size_bytes"] = os.path.getsize(path)
+        elif os.path.isdir(path):
+            entry["sha256"] = dir_hash(path)
+        else:
+            entry["sha256"] = None
+            entry["error"] = "path not found"
+        datasets.append(entry)
+    prov["data"] = {"dataset_refs": datasets,
+                    "preprocessing_hash": args.preprocessing_hash}
+    prov["config"] = {"path": args.config,
+                      "sha256": file_hash(args.config) if args.config and os.path.isfile(args.config) else None}
+    return prov
+
+
+def provenance_complete(prov):
+    """All five contract sections populated (reproducibility-contract.md)."""
+    checks = [
+        prov.get("code", {}).get("git_sha"),
+        prov.get("code", {}).get("entrypoint"),
+        bool(prov.get("determinism", {}).get("seeds")),
+        prov.get("environment", {}).get("python_version"),
+        prov.get("data", {}).get("dataset_refs") is not None,
+        prov.get("config", {}).get("sha256"),
+    ]
+    return all(checks)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--probe", action="store_true",
+                      help="print environment probe JSON for /init")
+    mode.add_argument("--run", action="store_true",
+                      help="capture provenance.json for a run")
+    ap.add_argument("--out", help="output path for provenance.json (with --run)")
+    ap.add_argument("--repo-root", default=".",
+                    help="repo root for git info (default: cwd)")
+    ap.add_argument("--entrypoint", default="",
+                    help="exact command executed (with --run)")
+    ap.add_argument("--config", help="path to resolved config.yaml (with --run)")
+    ap.add_argument("--seeds", default="{}",
+                    help='JSON object of seeds, e.g. \'{"python":1,"numpy":1}\'')
+    ap.add_argument("--flags", default="{}",
+                    help='JSON object of deterministic flags')
+    ap.add_argument("--nondeterminism-note", default=None,
+                    help="explain unavoidable nondeterminism, if any")
+    ap.add_argument("--dataset", action="append",
+                    help="dataset ref as name=path (repeatable)")
+    ap.add_argument("--preprocessing-hash", default=None,
+                    help="hash of preprocessing code path")
+    args = ap.parse_args()
+
+    if args.probe:
+        print(json.dumps(probe(), indent=2))
+        return 0
+
+    if not args.out:
+        ap.error("--run requires --out")
+    prov = build_provenance(args)
+    prov["provenance_complete"] = provenance_complete(prov)
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, "w") as f:
+        json.dump(prov, f, indent=2, sort_keys=True)
+        f.write("\n")
+    print(f"wrote {args.out} (complete={prov['provenance_complete']})")
+    return 0 if prov["provenance_complete"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

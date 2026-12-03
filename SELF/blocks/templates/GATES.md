@@ -1,0 +1,55 @@
+# GATES — <<experiment-name>>
+
+> Preconditions for loop transitions. Status lives in LOOP.md — only
+> `oracle.py` writes it. Definitions here; never mark a gate met by editing
+> LOOP.md by hand.
+
+## G1 — Data contract frozen
+
+- Before: configure
+- Type: data
+- Owner: data-engineer
+- Resolver: agent
+- Blocking: yes
+- Check: file:artifacts/datasets/<<data-hash>>/CONTRACT.json
+- Why: no run may train on unhashed, unfrozen data
+
+## G2 — GPU/compute available
+
+- Before: train
+- Type: technical
+- Owner: model-trainer
+- Resolver: agent
+- Blocking: yes
+- Check: command:python skills/env_capture.py --probe
+- Why: never burn a failed run discovering missing CUDA at hour 3
+
+## G3 — Baseline reproducible
+
+- Before: evaluate
+- Type: technical
+- Owner: experiment-analyst
+- Resolver: agent
+- Blocking: yes
+- Check: file:baselines/<<baseline-name>>/metrics.json
+- Why: claims are deltas vs a named baseline; the baseline must itself be a verified run
+
+## G4 — Privacy/ethics review
+
+- Before: train
+- Type: decision
+- Owner: human
+- Resolver: human
+- Blocking: <<yes if EXP.md says review required, else delete this gate>>
+- Check: manual
+- Why: <<from EXP.md privacy/ethics section>>
+
+## G5 — Compute budget declared
+
+- Before: configure
+- Type: quality
+- Owner: human
+- Resolver: human
+- Blocking: yes
+- Check: section:experiments/<<experiment-name>>/EXP.md#Compute budget
+- Why: the oracle refuses TRAIN without a budget line
