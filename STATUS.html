@@ -48,13 +48,13 @@
 <div class="wrap">
 
 <h1>openharness-ml — Status Report</h1>
-<div class="sub">Generated 2026-12-03 · repo <code>/home/kali/factory/openharness-ml</code> · branch <code>main</code></div>
+<div class="sub">Generated 2026-12-04 · repo <code>/home/kali/factory/openharness-ml</code> · branch <code>main</code></div>
 
 <h2>Headline</h2>
 <div class="grid">
   <div class="card"><div class="k">Repo state</div>
     <div class="v"><span class="pill p-green">BOOTSTRAPPED</span></div>
-    <div class="muted">2 commits · 60 files · clean tree</div></div>
+    <div class="muted">7 commits · clean tree · pushed to GitHub</div></div>
   <div class="card"><div class="k">Commands</div>
     <div class="v">9</div><div class="muted">canonical + .claude + .opencode wrappers</div></div>
   <div class="card"><div class="k">Agents</div>
@@ -140,7 +140,9 @@ naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
 ├── artifacts/           gitignored content-addressed store
 └── sources/
     └── sentiment-clf/   test repo (own git) — nb-v1 done, nb-v2 sweep done
-        └── torch-clf-demo/  test repo (own git) — torch-v1 CUDA run done
+        ├── torch-clf-demo/  test repo (own git) — torch-v1 CUDA run done
+        └── ft-clf-demo/     test repo (own git) — ft-v1 done (CONCERNS+override),
+                             ft-v2 done (real distilbert LoRA, PASS, 2/3 budget)
         ├── src/train.py · data/ · baselines/nb-majority/
         ├── artifacts/datasets/402415a4779a12f0/  (frozen sst-v1)
         └── experiments/nb-v1/  EXP·GATES·LOOP·EVALUATION·AUDIT·MODEL-CARD
@@ -175,17 +177,19 @@ naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
       metrics.json path.</li>
   <li><code>env_capture.py</code>: frozen-dataset hash now prefers
       CONTRACT.json <code>content_sha256</code>.</li>
+  <li>oracle: runs completing while state=CONFIGURE were invisible
+      (deadlock) — CONFIGURE now routes completed-but-unevaluated runs
+      back through TRAIN. Found live during ft-v2; regression test added.</li>
 </ul>
 
 <h2>Known limitations / next steps</h2>
 <div class="note warn">
 <ul>
-  <li><code>/finetune</code> IS now exercised end-to-end
-      (sources/ft-clf-demo, experiment ft-v1): LoRA failed honestly on a
-      random-init base, full FT converged — 3 iterate cycles, 4/4 budget,
-      AUDIT: CONCERNS with documented override. HF Trainer + peft +
-      transformers all work through the harness; remaining gap is a real
-      pretrained base model.</li>
+  <li><code>/finetune</code> fully exercised: ft-v1 (random-init base →
+      CONCERNS+override) and ft-v2 (REAL <code>distilbert-base-uncased</code>
+      LoRA → ft2-002 acc/f1 1.000 vs 0.45/0.207 baseline, AUDIT: PASS,
+      2/3 budget). The pretrained-adaptation claim is now non-vacuous.</li>
+  <li>Keras/TF adapter path remains defined but unexercised.</li>
   <li>Significance testing in compare.py is n&gt;1-gated (Welch t-test);
       single-run claims report UNDETERMINED by design.</li>
   <li>6 GB VRAM noted in ENV.md — large fine-tunes will need LoRA/PEFT or
