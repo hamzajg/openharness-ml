@@ -275,8 +275,12 @@ def derive(expd, state, gates, disk_runs, mutate=False):
         if exceeded:
             return f"STOP: compute budget exhausted ({exceeded}) — record `decide --outcome=stop` or raise budget in EXP.md", None
         configured = [r for r, d in disk_runs.items() if d["configured"] and not d["completed"]]
+        peak = [r for r, d in disk_runs.items()
+                if d["completed"] and r not in state.get("evaluated", [])]
         if configured:
             return f"TRAIN: run experiments/{state.get('experiment')}/runs/{configured[0]} via run_experiment.py", "TRAIN"
+        if peak:
+            return f"TRAIN: run {peak[0]} completed while in CONFIGURE — re-enter TRAIN to evaluate", "TRAIN"
         return "CONFIGURE: no pending run config — write runs/<run-id>/config.yaml or run /tune", None
 
     if st == "TRAIN":

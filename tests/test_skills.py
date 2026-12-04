@@ -125,6 +125,27 @@ class TestOracleLoop(unittest.TestCase):
                                            {}, oracle.scan_runs(str(expd)))
             self.assertIn("STOP", directive)
 
+    def test_configure_recovers_completed_run(self):
+        # Regression: a run that completes while oracle sits in CONFIGURE
+        # (recorded out-of-band) must route back through TRAIN→EVALUATE.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root)
+            rd = expd / "runs" / "r1"
+            rd.mkdir(parents=True)
+            write(rd / "config.yaml", "a: 1\n")
+            write(rd / "manifest.json", '{"status":"COMPLETE"}')
+            st = oracle.load_state(str(expd))
+            st["state"] = "CONFIGURE"
+            st["gates"]["G1"] = {"status": "met", "evidence": "manual", "updated": "t"}
+            oracle.save_state(str(expd), st)
+            directive, nxt = oracle.derive(
+                str(expd), oracle.load_state(str(expd)),
+                oracle.parse_gates((expd / "GATES.md").read_text()),
+                oracle.scan_runs(str(expd)))
+            self.assertEqual(nxt, "TRAIN")
+            self.assertIn("r1", directive)
+
 
 class TestRunExperiment(unittest.TestCase):
     def test_run_produces_bundle(self):
