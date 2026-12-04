@@ -9,11 +9,13 @@ Usage:
              [--metric <key>] [--repo-root .]
   compare.py --export <file.json> --baseline <run-id> [--candidate ...]
 
-For each shared metric it reports baseline vs candidate deltas. With a
-single sample per side, significance is reported as UNDETERMINED (need ≥2
-runs per side for a Welch t-test implemented in stdlib). Exit 0 always for
-successful comparison; exit 2 on usage errors. Regressions (candidate worse
-than baseline beyond --tolerance, default 0) are flagged REGRESSION.
+For each shared metric it reports baseline vs candidate deltas. Run-ids may
+be comma-separated groups (e.g. --baseline s1,s2,s3 --candidate t1,t2,t3)
+to compare multi-seed replicates; group columns show means. With ≥2 runs per
+side, a Welch t-test (stdlib) reports significance; with a single sample per
+side, significance is UNDETERMINED. Exit 0 always for successful comparison;
+exit 2 on usage errors. Regressions (candidate worse than baseline beyond
+--tolerance, default 0) are flagged REGRESSION.
 """
 
 import argparse
@@ -104,10 +106,24 @@ def main():
         ap.error("--exp or --export required")
 
     repo_root = os.path.abspath(args.repo_root)
-    baseline_is_file = args.baseline.endswith(".json") or os.path.isfile(args.baseline)
+
+    def split_ids(s):
+        return [x.strip() for x in s.split(",") if x.strip()]
+
+    baseline_ids = split_ids(args.baseline)
+    cand_groups = [split_ids(c) for c in args.candidate]
+
+    baseline_is_file = len(baseline_ids) == 1 and (
+        baseline_ids[0].endswith(".json") or os.path.isfile(baseline_ids[0]))
+
+    per_run = {}   # run_id -> metrics dict
+    exp_name = args.exp
+
     if baseline_is_file:
         # baseline is a standalone metrics.json (e.g. baselines/<name>/metrics.json)
-        bpath = args.baseline if os.path.isabs(args.baseline) else os.path.join(repo_root, args.baseline)
+        bpath = baseline_ids[0]
+        if not os.path.isabs(bpath):
+            bpath = os.path.join(repo_root, bpath)
         try:
             with open(bpath) as f:
                 bmetrics = {k: v for k, v in json.load(f).items()
@@ -115,59 +131,96 @@ def main():
         except (OSError, json.JSONDecodeError) as e:
             print(f"error: cannot read baseline metrics {bpath}: {e}", file=sys.stderr)
             return 2
-        exp_name = args.exp or os.path.basename(os.path.dirname(bpath))
-        per_run = {"<baseline-file>": {"dir": bpath, "metrics": bmetrics}}
-        for rid in args.candidate:
-            rd = find_run_dir(repo_root, exp_name, rid)
-            if not rd:
-                print(f"error: run not found: experiments/{exp_name}/runs/{rid}", file=sys.stderr)
-                return 2
-            per_run[rid] = {"dir": rd, "metrics": load_run_metrics(rd)}
-        args.baseline = "<baseline-file>"
+        exp_name = exp_name or os.path.basename(os.path.dirname(bpath))
+        per_run["<baseline-file>"] = bmetrics
+        baseline_ids = ["<baseline-file>"]
     else:
-        exp_name, per_run = collect_samples(repo_root, args.exp, args.export,
-                                            [args.baseline] + args.candidate)
-    if args.baseline not in per_run:
-        print(f"error: baseline run not found: {args.baseline}", file=sys.stderr)
-        return 2
-    candidates = args.candidate or [r for r in per_run if r != args.baseline]
+        wanted = baseline_ids + [i for g in cand_groups for i in g]
+        exp_name, collected = collect_samples(repo_root, exp_name, args.export, wanted)
+        per_run = {rid: v["metrics"] for rid, v in collected.items()}
 
-    base_metrics = per_run[args.baseline]["metrics"]
-    metric_keys = [args.metric] if args.metric else sorted(
-        {k for rid in [args.baseline] + candidates for k in per_run[rid]["metrics"]})
+    missing = [i for i in baseline_ids if i not in per_run]
+    if missing:
+        print(f"error: baseline run not found: {', '.join(missing)}", file=sys.stderr)
+        return 2
+
+    # default candidates: all collected non-baseline runs, one group each
+    if not cand_groups:
+        cand_groups = [[r] for r in per_run if r not in baseline_ids]
+    # validate candidate ids
+    for g in cand_groups:
+        for i in g:
+            if i not in per_run:
+                rd = find_run_dir(repo_root, exp_name, i)
+                if not rd:
+                    print(f"error: run not found: experiments/{exp_name}/runs/{i}",
+                          file=sys.stderr)
+                    return 2
+                per_run[i] = load_run_metrics(rd)
+
+    base_runs = [per_run[i] for i in baseline_ids]
+
+    def group_mean(runs, key):
+        vals = [r[key] for r in runs if isinstance(r.get(key), (int, float))
+                and not isinstance(r.get(key), bool)]
+        return mean(vals) if vals else None
+
+    all_keys = [args.metric] if args.metric else sorted(
+        {k for r in list(per_run.values()) for k in r})
+
+    cand_labels = [",".join(g) if len(g) > 1 else g[0] for g in cand_groups]
 
     regressions = []
     print(f"experiment: {exp_name}")
-    print(f"baseline:   {args.baseline}")
-    print(f"{'metric':<28} {'baseline':>12} " + "".join(f"{c[:12]:>14}" for c in candidates) + "  verdict")
-    for key in metric_keys:
-        if key not in base_metrics:
+    print(f"baseline:   {','.join(baseline_ids)}"
+          + (f"  (n={len(base_runs)})" if len(base_runs) > 1 else ""))
+    print(f"{'metric':<28} {'baseline':>12} "
+          + "".join(f"{c[:12]:>14}" for c in cand_labels) + "  verdict")
+    sig_notes = []
+    for key in all_keys:
+        bv = group_mean(base_runs, key)
+        if bv is None:
             continue
-        bv = base_metrics[key]
-        row = f"{key:<28} {bv:>12.4g} " if isinstance(bv, float) else f"{key:<28} {str(bv):>12} "
+        row = f"{key:<28} {bv:>12.4g} "
         deltas = []
-        for c in candidates:
-            cv = per_run[c]["metrics"].get(key)
+        for g, label in zip(cand_groups, cand_labels):
+            cruns = [per_run[i] for i in g]
+            cv = group_mean(cruns, key)
             if cv is None:
                 row += f"{'—':>14}"
                 continue
-            delta = cv - bv if isinstance(cv, (int, float)) and isinstance(bv, (int, float)) else None
-            deltas.append((c, cv, delta))
-            row += f"{cv:>12.4g}({('+' if (delta or 0) >= 0 else '')}{delta:.3g})"[:14].rjust(14) if delta is not None else f"{str(cv)[:12]:>14}"
-        # verdict: regression if any candidate is worse beyond tolerance
+            delta = cv - bv
+            deltas.append((label, cv, delta, len(cruns)))
+            row += f"{cv:>12.4g}({('+' if delta >= 0 else '')}{delta:.3g})"[:14].rjust(14)
+            # significance vs baseline group
+            bvals = [r[key] for r in base_runs
+                     if isinstance(r.get(key), (int, float))
+                     and not isinstance(r.get(key), bool)]
+            cvals = [r[key] for r in cruns
+                     if isinstance(r.get(key), (int, float))
+                     and not isinstance(r.get(key), bool)]
+            if len(bvals) >= 2 and len(cvals) >= 2:
+                t, p = welch_ttest(bvals, cvals)
+                sig = f"p={p:.3g}" if p is not None else "p=?"
+            else:
+                sig = "UNDETERMINED"
+            sig_notes.append((key, label, sig))
         worse = []
-        for c, cv, delta in deltas:
-            if delta is None:
-                continue
+        for label, cv, delta, _n in deltas:
             improved = delta > 0 if higher_is_better(key) else delta < 0
             if not improved and abs(delta) > args.tolerance:
-                worse.append(c)
+                worse.append(label)
         verdict = "REGRESSION:" + ",".join(worse) if worse else ("ok" if deltas else "no-candidates")
         if worse:
             regressions.append((key, worse))
         print(row + f"  {verdict}")
 
     print()
+    if sig_notes:
+        print("significance (Welch t-test, two-sided, normal approx):")
+        for key, label, sig in sig_notes:
+            print(f"  {key:<28} {label:<20} {sig}")
+        print()
     if regressions:
         print("REGRESSIONS:")
         for key, ws in regressions:

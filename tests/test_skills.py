@@ -220,6 +220,29 @@ class TestTrackCompareAudit(unittest.TestCase):
             self.assertEqual(rc.returncode, 1)  # regression flagged
             self.assertIn("REGRESSION", rc.stdout)
 
+    def test_compare_grouped_significance(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root)
+            # 3 baseline runs ~0.5, 3 candidate runs ~0.9 -> significant
+            for i, v in enumerate((0.50, 0.52, 0.48)):
+                rd = expd / "runs" / f"b{i}"
+                rd.mkdir(parents=True)
+                write(rd / "metrics.json", json.dumps({"accuracy": v}))
+            for i, v in enumerate((0.90, 0.91, 0.89)):
+                rd = expd / "runs" / f"c{i}"
+                rd.mkdir(parents=True)
+                write(rd / "metrics.json", json.dumps({"accuracy": v}))
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "compare.py"),
+                 "--exp", "exp1", "--repo-root", str(root),
+                 "--baseline", "b0,b1,b2", "--candidate", "c0,c1,c2"],
+                capture_output=True, text=True)
+            self.assertEqual(rc.returncode, 0)
+            self.assertIn("significance", rc.stdout)
+            self.assertNotIn("UNDETERMINED", rc.stdout)
+            self.assertRegex(rc.stdout, r"p=\d")
+
     def test_data_audit_leakage(self):
         with tempfile.TemporaryDirectory() as td:
             train = write(Path(td) / "train.csv",
