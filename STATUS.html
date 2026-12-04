@@ -139,7 +139,8 @@ naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
 ├── experiments/         (per-target-repo; harness root stays clean)
 ├── artifacts/           gitignored content-addressed store
 └── sources/
-    └── sentiment-clf/   test repo (own git)
+    └── sentiment-clf/   test repo (own git) — nb-v1 done, nb-v2 sweep done
+        └── torch-clf-demo/  test repo (own git) — torch-v1 CUDA run done
         ├── src/train.py · data/ · baselines/nb-majority/
         ├── artifacts/datasets/402415a4779a12f0/  (frozen sst-v1)
         └── experiments/nb-v1/  EXP·GATES·LOOP·EVALUATION·AUDIT·MODEL-CARD
@@ -179,9 +180,10 @@ naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
 <h2>Known limitations / next steps</h2>
 <div class="note warn">
 <ul>
-  <li><code>/tune</code> (sweeps) and <code>/finetune</code> paths are
-      defined but not yet exercised end-to-end — only the single-run loop
-      has been smoke-tested.</li>
+  <li><code>/finetune</code> (PEFT path) is defined but not yet exercised
+      end-to-end; PyTorch+CUDA adapter IS validated (sources/torch-clf-demo,
+      experiment torch-v1: COMPLETE run on RTX 3050, GPU provenance
+      captured). HF Trainer/Keras adapters remain unexercised.</li>
   <li>Significance testing in compare.py is n&gt;1-gated (Welch t-test);
       single-run claims report UNDETERMINED by design.</li>
   <li>6 GB VRAM noted in ENV.md — large fine-tunes will need LoRA/PEFT or
