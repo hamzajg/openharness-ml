@@ -1,0 +1,236 @@
+"""Stdlib-only tests for openharness-ml skills. Run: pytest (no deps)."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SKILLS = ROOT / "skills"
+sys.path.insert(0, str(SKILLS))
+
+import oracle          # noqa: E402
+import run_experiment  # noqa: E402
+import track           # noqa: E402
+import compare         # noqa: E402
+import data_audit      # noqa: E402
+import env_capture     # noqa: E402
+
+
+def write(path, text):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def make_exp(root, name="exp1", budget="10 runs", gates=True):
+    expd = Path(root) / "experiments" / name
+    expd.mkdir(parents=True, exist_ok=True)
+    write(expd / "EXP.md", f"""# EXP — {name}
+## Hypothesis
+x
+## Compute budget
+- Budget: {budget}
+""")
+    if gates:
+        write(expd / "GATES.md", """# GATES
+## G1 — data frozen
+- Before: configure
+- Type: data
+- Blocking: yes
+- Check: manual
+## G2 — advisory
+- Before: train
+- Blocking: no
+- Check: manual
+""")
+    write(expd / "LOOP.md", "# LOOP\n")
+    return expd
+
+
+class TestOracleParsing(unittest.TestCase):
+    def test_parse_gates(self):
+        gates = oracle.parse_gates("""# G
+## G1 — Title One
+- Before: configure
+- Blocking: yes
+- Check: file:x.md
+## G2 — Two
+- Before: train
+- Blocking: no
+""")
+        self.assertEqual(set(gates), {"G1", "G2"})
+        self.assertEqual(gates["G1"]["fields"]["before"], "configure")
+        self.assertEqual(gates["G1"]["fields"]["blocking"], "yes")
+        self.assertEqual(gates["G2"]["fields"]["blocking"], "no")
+
+    def test_parse_budget(self):
+        md = "## Compute budget\n- Budget: 8 gpu-hours and 20 runs\n"
+        b = oracle.parse_budget(md)
+        self.assertEqual(b["gpu-hours"], 8.0)
+        self.assertEqual(b["runs"], 20.0)
+        self.assertIsNone(oracle.parse_budget("no budget here"))
+
+    def test_frame_ready(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            ok, why = oracle.frame_ready(str(expd))
+            self.assertTrue(ok, why)
+            write(expd / "EXP.md", "# EXP\n<<fill me>>\n## Compute budget\n- Budget: 1 run\n")
+            ok, why = oracle.frame_ready(str(expd))
+            self.assertFalse(ok)
+            self.assertIn("placeholder", why)
+
+
+class TestOracleLoop(unittest.TestCase):
+    def _args(self, root, action_args):
+        import argparse
+        return argparse.Namespace(exp="exp1", repo_root=str(root), **action_args)
+
+    def test_full_cycle_and_budget_stop(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root, budget="1 run")
+            # FRAME -> GATES
+            _, nxt = oracle.derive(str(expd), oracle.load_state(str(expd)),
+                                   oracle.parse_gates((expd / "GATES.md").read_text()), {})
+            self.assertEqual(nxt, "GATES")
+            # met gate G1
+            st = oracle.load_state(str(expd))
+            st["gates"]["G1"] = {"status": "met", "evidence": "manual", "updated": "t"}
+            oracle.save_state(str(expd), st)
+            # write a configured run and a completed run
+            rd = expd / "runs" / "r1"
+            rd.mkdir(parents=True)
+            write(rd / "config.yaml", "a: 1\n")
+            write(rd / "manifest.json", '{"status":"COMPLETE"}')
+            st = oracle.load_state(str(expd))
+            st["state"] = "TRAIN"
+            st["budget"] = {"runs": 1.0}
+            oracle.save_state(str(expd), st)
+            directive, nxt = oracle.derive(str(expd), oracle.load_state(str(expd)),
+                                           oracle.parse_gates((expd / "GATES.md").read_text()),
+                                           oracle.scan_runs(str(expd)))
+            self.assertEqual(nxt, "EVALUATE")
+            # record run -> consumes budget
+            st = oracle.load_state(str(expd))
+            st["state"] = "CONFIGURE"
+            st["compute_used"]["runs"] = 1
+            oracle.save_state(str(expd), st)
+            directive, nxt = oracle.derive(str(expd), oracle.load_state(str(expd)),
+                                           {}, oracle.scan_runs(str(expd)))
+            self.assertIn("STOP", directive)
+
+
+class TestRunExperiment(unittest.TestCase):
+    def test_run_produces_bundle(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write(root / "exp.sh", "")  # placeholder
+            expd = make_exp(root)
+            rd = expd / "runs" / "r1"
+            rd.mkdir(parents=True)
+            write(rd / "config.yaml", "x: 1\n")
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "run_experiment.py"),
+                 "--exp", "exp1", "--run-id", "r1", "--repo-root", str(root),
+                 "--seeds", '{"python":1}',
+                 "--entrypoint", sys.executable, "-c",
+                 "print('METRIC accuracy=0.9'); print('METRIC f1=0.8')"],
+                capture_output=True, text=True, cwd=root)
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            for fn in ("config.yaml", "metrics.json", "provenance.json", "manifest.json"):
+                self.assertTrue((rd / fn).exists(), fn)
+            metrics = json.loads((rd / "metrics.json").read_text())
+            self.assertEqual(metrics["accuracy"], 0.9)
+            manifest = json.loads((rd / "manifest.json").read_text())
+            # provenance may be incomplete outside a git repo -> UNVERIFIED allowed
+            self.assertIn(manifest["status"], ("COMPLETE", "UNVERIFIED"))
+
+    def test_missing_exp_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "run_experiment.py"),
+                 "--exp", "nope", "--repo-root", td,
+                 "--entrypoint", sys.executable, "-c", "pass"],
+                capture_output=True, text=True)
+            self.assertEqual(rc.returncode, 2)
+
+
+class TestTrackCompareAudit(unittest.TestCase):
+    def test_track_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = str(Path(td) / "t.db")
+            root = Path(td)
+            expd = make_exp(root)
+            rd = expd / "runs" / "r1"
+            rd.mkdir(parents=True)
+            write(rd / "manifest.json", '{"run_id":"r1","experiment":"exp1","status":"COMPLETE"}')
+            write(rd / "metrics.json", '{"accuracy":0.9,"f1":0.8}')
+            write(rd / "provenance.json", '{"code":{"git_sha":"abc"}}')
+            env = dict(os.environ, OPENHARNESS_ML_DB=db)
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "track.py"), "register",
+                 "--exp", "exp1", "--run-dir", str(rd)],
+                capture_output=True, text=True, env=env, cwd=td)
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "track.py"), "status", "--exp", "exp1"],
+                capture_output=True, text=True, env=env, cwd=td)
+            self.assertIn("COMPLETE", rc.stdout)
+
+    def test_compare_regression(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root)
+            for rid, acc in (("base", 0.9), ("cand", 0.8)):
+                rd = expd / "runs" / rid
+                rd.mkdir(parents=True)
+                write(rd / "metrics.json", json.dumps({"accuracy": acc}))
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "compare.py"),
+                 "--exp", "exp1", "--repo-root", str(root),
+                 "--baseline", "base", "--candidate", "cand"],
+                capture_output=True, text=True)
+            self.assertEqual(rc.returncode, 1)  # regression flagged
+            self.assertIn("REGRESSION", rc.stdout)
+
+    def test_data_audit_leakage(self):
+        with tempfile.TemporaryDirectory() as td:
+            train = write(Path(td) / "train.csv",
+                          "text,label\nhello good,pos\nbye bad,neg\n")
+            test = write(Path(td) / "test.csv",
+                         "text,label\nhello good,pos\nnew row,neu\n")
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "data_audit.py"),
+                 "--data", str(test), "--reference", str(train),
+                 "--label-col", "label"],
+                capture_output=True, text=True)
+            self.assertEqual(rc.returncode, 1)  # leakage = blocking
+            self.assertIn("leakage", rc.stdout)
+
+
+class TestEnvCapture(unittest.TestCase):
+    def test_file_dir_hash(self):
+        with tempfile.TemporaryDirectory() as td:
+            f = write(Path(td) / "a.txt", "hello")
+            self.assertEqual(len(env_capture.file_hash(str(f))), 64)
+            self.assertEqual(len(env_capture.dir_hash(str(td))), 64)
+
+    def test_provenance_complete(self):
+        full = {"code": {"git_sha": "x", "entrypoint": "e"},
+                "determinism": {"seeds": {"python": 1}},
+                "environment": {"python_version": "3.13"},
+                "data": {"dataset_refs": []},
+                "config": {"sha256": "y"}}
+        self.assertTrue(env_capture.provenance_complete(full))
+        bad = dict(full, data={"dataset_refs": None})
+        self.assertFalse(env_capture.provenance_complete(bad))
+
+
+if __name__ == "__main__":
+    unittest.main()

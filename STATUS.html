@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>openharness-ml — Status Report</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1420; --card:#1a2233; --ink:#e6eaf2; --dim:#9aa7bd;
+          --green:#3fb96f; --amber:#e0a93e; --red:#e05e5e; --blue:#5b9bd5; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.55 -apple-system,"Segoe UI",Roboto,sans-serif;
+         background:var(--bg); color:var(--ink); }
+  .wrap { max-width:980px; margin:0 auto; padding:32px 24px 64px; }
+  h1 { font-size:26px; margin:0 0 4px; }
+  h2 { font-size:18px; margin:32px 0 12px; color:var(--blue);
+       border-bottom:1px solid #2a3550; padding-bottom:6px; }
+  .sub { color:var(--dim); margin-bottom:24px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+          gap:12px; }
+  .card { background:var(--card); border:1px solid #2a3550; border-radius:10px;
+          padding:14px 16px; }
+  .card .k { color:var(--dim); font-size:12px; text-transform:uppercase;
+             letter-spacing:.05em; }
+  .card .v { font-size:20px; font-weight:600; margin-top:2px; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:99px;
+          font-size:12px; font-weight:600; }
+  .p-green { background:#14301f; color:var(--green); }
+  .p-amber { background:#33270f; color:var(--amber); }
+  .p-blue  { background:#14273a; color:var(--blue); }
+  table { width:100%; border-collapse:collapse; font-size:13.5px; }
+  th,td { text-align:left; padding:7px 10px; border-bottom:1px solid #26314a; }
+  th { color:var(--dim); font-weight:600; font-size:12px;
+       text-transform:uppercase; letter-spacing:.04em; }
+  td code, p code, li code { background:#0d1322; padding:1px 6px;
+       border-radius:5px; font-size:12.5px; color:#a8d3ff; }
+  .tree { background:#0d1322; border:1px solid #26314a; border-radius:10px;
+          padding:14px 18px; font:12.5px/1.7 ui-monospace,Menlo,monospace;
+          white-space:pre; overflow-x:auto; color:#b9c6dd; }
+  .note { background:#14273a; border-left:3px solid var(--blue);
+          padding:10px 14px; border-radius:0 8px 8px 0; margin:12px 0; }
+  .warn { background:#33270f; border-left-color:var(--amber); }
+  ul { margin:6px 0; padding-left:20px; }
+  li { margin:3px 0; }
+  .muted { color:var(--dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>openharness-ml — Status Report</h1>
+<div class="sub">Generated 2026-12-03 · repo <code>/home/kali/factory/openharness-ml</code> · branch <code>main</code></div>
+
+<h2>Headline</h2>
+<div class="grid">
+  <div class="card"><div class="k">Repo state</div>
+    <div class="v"><span class="pill p-green">BOOTSTRAPPED</span></div>
+    <div class="muted">2 commits · 60 files · clean tree</div></div>
+  <div class="card"><div class="k">Commands</div>
+    <div class="v">9</div><div class="muted">canonical + .claude + .opencode wrappers</div></div>
+  <div class="card"><div class="k">Agents</div>
+    <div class="v">4</div><div class="muted">data-engineer · model-trainer · experiment-analyst · auditor</div></div>
+  <div class="card"><div class="k">Skills</div>
+    <div class="v">6</div><div class="muted">all <code>--help</code> verified</div></div>
+  <div class="card"><div class="k">Contracts</div>
+    <div class="v">6</div><div class="muted">4 vendored shared · 2 ML-owned</div></div>
+</div>
+
+<h2>Environment (from /init probe)</h2>
+<div class="grid">
+  <div class="card"><div class="k">GPU</div>
+    <div class="v">RTX 3050 6GB</div><div class="muted">CUDA 13.2 · driver 595.112.07</div></div>
+  <div class="card"><div class="k">Frameworks</div>
+    <div class="v">torch 2.15</div><div class="muted">transformers 5.23 · sklearn 1.9 · ST 6.3</div></div>
+  <div class="card"><div class="k">Python</div>
+    <div class="v">3.13.15</div><div class="muted">stdlib-first skills</div></div>
+  <div class="card"><div class="k">Budget policy</div>
+    <div class="v">10 runs</div><div class="muted">default iter budget 25 · retention 5</div></div>
+</div>
+
+<h2>End-to-end verification</h2>
+<p>Test repo <code>sources/sentiment-clf/</code> (own git repo): stdlib
+naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
+<table>
+  <tr><th>Lifecycle step</th><th>Command / skill</th><th>Result</th></tr>
+  <tr><td>Init</td><td><code>/init</code> → env_capture --probe</td>
+      <td><span class="pill p-green">PASS</span> ENV.md written</td></tr>
+  <tr><td>Data</td><td><code>/data</code> → freeze + data_audit</td>
+      <td><span class="pill p-green">PASS</span> sst-v1 frozen @
+          <code>402415a4779a12f0</code>, 0 leakage findings</td></tr>
+  <tr><td>Experiment</td><td><code>/experiment nb-v1</code></td>
+      <td><span class="pill p-green">PASS</span> EXP/GATES/LOOP scaffolded</td></tr>
+  <tr><td>Oracle loop</td><td>FRAME→GATES→CONFIGURE→TRAIN→EVALUATE→RECORD→DECIDE</td>
+      <td><span class="pill p-green">PASS</span> all transitions driven live;
+          gates G1/G2/G3/G5 met w/ evidence, G4 advisory</td></tr>
+  <tr><td>Run evidence</td><td>run_experiment.py</td>
+      <td><span class="pill p-green">COMPLETE</span> run-001:
+          acc 1.000 / f1 1.000, provenance complete</td></tr>
+  <tr><td>Eval</td><td>compare.py vs nb-majority baseline</td>
+      <td><span class="pill p-green">PASS</span> +0.55 acc, no regressions</td></tr>
+  <tr><td>Audit</td><td>auditor agent → AUDIT.md</td>
+      <td><span class="pill p-green">PASS</span> 2 CONCERNS recorded
+          (dirty-tree run, n=1)</td></tr>
+  <tr><td>Close</td><td>oracle finish + /model-card</td>
+      <td><span class="pill p-green">DONE</span> outcome=advance,
+          MODEL-CARD.md generated</td></tr>
+  <tr><td>Budget stop</td><td>scratch exp, 1-run budget</td>
+      <td><span class="pill p-green">PASS</span> oracle hard-stops at
+          exhaustion</td></tr>
+</table>
+
+<h2>Experiment nb-v1 — final state</h2>
+<div class="grid">
+  <div class="card"><div class="k">Loop status</div>
+    <div class="v"><span class="pill p-green">done / advance</span></div></div>
+  <div class="card"><div class="k">Runs</div>
+    <div class="v">1 COMPLETE</div><div class="muted">0 UNVERIFIED</div></div>
+  <div class="card"><div class="k">Compute used</div>
+    <div class="v">1 run</div><div class="muted">budget 10 runs</div></div>
+  <div class="card"><div class="k">Audit</div>
+    <div class="v"><span class="pill p-green">PASS</span></div>
+    <div class="muted">2 concerns on record</div></div>
+</div>
+
+<h2>Repository layout</h2>
+<div class="tree">openharness-ml/
+├── README.md · CONTRACTS.md · .gitignore · ENV.md
+├── commands/            9 canonical command defs
+├── .claude/commands/    9 wrappers      .opencode/commands/  9 wrappers
+├── agents/              4 canonical roles
+├── .claude/agents/      4 wrappers      .opencode/agents/    4 wrappers
+├── skills/              oracle · run_experiment · track · compare
+│                        data_audit · env_capture   (all --help clean)
+├── SELF/
+│   ├── ENV.template.md
+│   ├── blocks/          gates · evidence-bundle · loop · audit-verdicts
+│   │                   (vendored, "do not diverge")
+│   │                   reproducibility · artifact   (ML-owned)
+│   └── blocks/templates/ EXP.md · GATES.md · LOOP.md
+├── experiments/         (per-target-repo; harness root stays clean)
+├── artifacts/           gitignored content-addressed store
+└── sources/
+    └── sentiment-clf/   test repo (own git)
+        ├── src/train.py · data/ · baselines/nb-majority/
+        ├── artifacts/datasets/402415a4779a12f0/  (frozen sst-v1)
+        └── experiments/nb-v1/  EXP·GATES·LOOP·EVALUATION·AUDIT·MODEL-CARD
+                              runs/run-001/ (config·metrics·provenance·manifest·logs)</div>
+
+<h2>Contracts</h2>
+<table>
+  <tr><th>Contract</th><th>Family</th><th>Sync status</th></tr>
+  <tr><td>gates.md</td><td>shared (vendored @ openharness 2f101d2)</td>
+      <td><span class="pill p-blue">vendored</span> semantics adapted</td></tr>
+  <tr><td>evidence-bundle.md</td><td>shared</td>
+      <td><span class="pill p-blue">vendored</span> run dir = bundle</td></tr>
+  <tr><td>loop.md</td><td>shared</td>
+      <td><span class="pill p-blue">vendored</span> waves→runs</td></tr>
+  <tr><td>audit-verdicts.md</td><td>shared</td>
+      <td><span class="pill p-blue">vendored</span> PASS/CONCERNS/BLOCK</td></tr>
+  <tr><td>reproducibility-contract.md</td><td>ML-owned</td>
+      <td><span class="pill p-green">owned</span></td></tr>
+  <tr><td>artifact-contract.md</td><td>ML-owned</td>
+      <td><span class="pill p-green">owned</span> (markdown repaired)</td></tr>
+</table>
+
+<h2>Issues found &amp; fixed during smoke test</h2>
+<ul>
+  <li>oracle: state transitions were computed but never applied; EVALUATE
+      could be skipped if a run was recorded early — now tracks
+      <code>evaluated[]</code> and requires EVALUATION.md to cite every
+      completed run-id.</li>
+  <li><code>run_experiment.py</code>: refused CONFIGURE-stage run dirs;
+      crashed copying config onto itself — both fixed.</li>
+  <li><code>compare.py</code>: baselines aren't run dirs — now accepts a
+      metrics.json path.</li>
+  <li><code>env_capture.py</code>: frozen-dataset hash now prefers
+      CONTRACT.json <code>content_sha256</code>.</li>
+</ul>
+
+<h2>Known limitations / next steps</h2>
+<div class="note warn">
+<ul>
+  <li><code>/tune</code> (sweeps) and <code>/finetune</code> paths are
+      defined but not yet exercised end-to-end — only the single-run loop
+      has been smoke-tested.</li>
+  <li>Significance testing in compare.py is n&gt;1-gated (Welch t-test);
+      single-run claims report UNDETERMINED by design.</li>
+  <li>6 GB VRAM noted in ENV.md — large fine-tunes will need LoRA/PEFT or
+      CPU; no GPU assumption anywhere in the skills.</li>
+  <li><code>sources/</code> is gitignored in the harness repo (matches
+      openharness convention); test repo carries its own history.</li>
+</ul>
+</div>
+
+<p class="muted">Report generated from live repo state — git log, oracle
+LOOP.state.json, run manifests, and env probe. Self-contained; no external
+resources.</p>
+
+</div>
+</body>
+</html>
