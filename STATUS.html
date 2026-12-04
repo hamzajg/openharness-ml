@@ -180,10 +180,12 @@ naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
 <h2>Known limitations / next steps</h2>
 <div class="note warn">
 <ul>
-  <li><code>/finetune</code> (PEFT path) is defined but not yet exercised
-      end-to-end; PyTorch+CUDA adapter IS validated (sources/torch-clf-demo,
-      experiment torch-v1: COMPLETE run on RTX 3050, GPU provenance
-      captured). HF Trainer/Keras adapters remain unexercised.</li>
+  <li><code>/finetune</code> IS now exercised end-to-end
+      (sources/ft-clf-demo, experiment ft-v1): LoRA failed honestly on a
+      random-init base, full FT converged — 3 iterate cycles, 4/4 budget,
+      AUDIT: CONCERNS with documented override. HF Trainer + peft +
+      transformers all work through the harness; remaining gap is a real
+      pretrained base model.</li>
   <li>Significance testing in compare.py is n&gt;1-gated (Welch t-test);
       single-run claims report UNDETERMINED by design.</li>
   <li>6 GB VRAM noted in ENV.md — large fine-tunes will need LoRA/PEFT or
