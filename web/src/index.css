@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #0b0e14;
+  --color-panel: #11151f;
+  --color-panel2: #161b28;
+  --color-line: #232a3b;
+  --color-text: #e6e9f0;
+  --color-dim: #8b93a7;
+  --color-accent: #6ea8fe;
+  --color-green: #3fb950;
+  --color-amber: #d29922;
+  --color-red: #f85149;
+  --color-blue: #58a6ff;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+code, pre, .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.prose-ml h1 { font-size: 1.25rem; font-weight: 700; margin: 1rem 0 .5rem; }
+.prose-ml h2 { font-size: 1.05rem; font-weight: 600; margin: .9rem 0 .4rem; color: var(--color-accent); }
+.prose-ml h3 { font-size: .95rem; font-weight: 600; margin: .7rem 0 .3rem; }
+.prose-ml p { margin: .35rem 0; color: var(--color-text); }
+.prose-ml ul, .prose-ml ol { margin: .35rem 0 .35rem 1.25rem; list-style: disc; }
+.prose-ml li { margin: .15rem 0; }
+.prose-ml table { border-collapse: collapse; margin: .5rem 0; width: 100%; font-size: .85rem; }
+.prose-ml th, .prose-ml td { border: 1px solid var(--color-line); padding: .3rem .55rem; text-align: left; }
+.prose-ml th { background: var(--color-panel2); }
+.prose-ml code { background: var(--color-panel2); padding: .05rem .3rem; border-radius: 4px; font-size: .85em; }
+.prose-ml pre { background: var(--color-panel2); padding: .6rem .8rem; border-radius: 8px; overflow-x: auto; }
+.prose-ml blockquote { border-left: 3px solid var(--color-line); padding-left: .8rem; color: var(--color-dim); margin: .5rem 0; }
+.prose-ml a { color: var(--color-accent); }
+.prose-ml hr { border-color: var(--color-line); margin: .8rem 0; }

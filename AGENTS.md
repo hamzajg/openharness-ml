@@ -17,6 +17,8 @@ deterministic stdlib-only Python; agents/commands orchestrate.
   are vendored from openharness — do not diverge; sync status in
   CONTRACTS.md.
 - `tests/test_skills.py` — stdlib unittest suite.
+- `web/` — observer dashboard (Vite + React + TS + Tailwind 4);
+  `skills/serve.py` is the stdlib read-only backend (port 7341).
 - `sources/` — gitignored local test repos (each own git history).
 
 ## Commands

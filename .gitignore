@@ -31,3 +31,7 @@ env/
 experiments/*/runs/*/artifacts/
 experiments/*/tune/*.tmp
 sources/
+
+# Node / dashboard
+web/node_modules/
+web/dist/
