@@ -35,3 +35,4 @@ sources/
 # Node / dashboard
 web/node_modules/
 web/dist/
+web/tsconfig.tsbuildinfo
