@@ -60,7 +60,7 @@
   <div class="card"><div class="k">Agents</div>
     <div class="v">4</div><div class="muted">data-engineer · model-trainer · experiment-analyst · auditor</div></div>
   <div class="card"><div class="k">Skills</div>
-    <div class="v">6</div><div class="muted">all <code>--help</code> verified</div></div>
+    <div class="v">7</div><div class="muted">all <code>--help</code> verified</div></div>
   <div class="card"><div class="k">Contracts</div>
     <div class="v">6</div><div class="muted">4 vendored shared · 2 ML-owned</div></div>
 </div>
@@ -129,7 +129,8 @@ naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
 ├── agents/              4 canonical roles
 ├── .claude/agents/      4 wrappers      .opencode/agents/    4 wrappers
 ├── skills/              oracle · run_experiment · track · compare
-│                        data_audit · env_capture   (all --help clean)
+│                        data_audit · env_capture · contract_sync
+│                        (all --help clean)
 ├── SELF/
 │   ├── ENV.template.md
 │   ├── blocks/          gates · evidence-bundle · loop · audit-verdicts
@@ -168,6 +169,15 @@ naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
   <tr><td>artifact-contract.md</td><td>ML-owned</td>
       <td><span class="pill p-green">owned</span> (markdown repaired)</td></tr>
 </table>
+
+<h3>Upstream sync</h3>
+<p><code>skills/contract_sync.py</code> + <code>SELF/sync.json</code>:
+machine-checkable drift detection. Upstream has no literal counterpart
+files, so sync = invariant preservation — each vendored contract maps to
+upstream sources + semantic markers (gate fields, evidence hashes, audit
+verdict tokens, loop state files). Verified live: all 4 contracts OK,
+upstream HEAD == pinned <code>2f101d2</code>, no drift. SHA movement is a
+warning; missing markers fail the check.</p>
 
 <h2>Issues found &amp; fixed during smoke test</h2>
 <ul>

@@ -258,6 +258,21 @@ class TestTrackCompareAudit(unittest.TestCase):
             self.assertIn("leakage", rc.stdout)
 
 
+class TestContractSync(unittest.TestCase):
+    def test_manifest_and_headers(self):
+        manifest = json.loads((ROOT / "SELF" / "sync.json").read_text())
+        self.assertIn("pinned_sha", manifest["upstream"])
+        for contract in manifest["contracts"]:
+            text = (ROOT / contract).read_text()
+            self.assertIn("Shared contract", text,
+                          f"{contract} missing do-not-diverge header")
+
+    def test_help(self):
+        rc = subprocess.run([sys.executable, str(SKILLS / "contract_sync.py"),
+                             "--help"], capture_output=True, text=True)
+        self.assertEqual(rc.returncode, 0)
+
+
 class TestEnvCapture(unittest.TestCase):
     def test_file_dir_hash(self):
         with tempfile.TemporaryDirectory() as td:

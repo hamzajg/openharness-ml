@@ -1,0 +1,47 @@
+{
+  "upstream": {
+    "repo": "openharness",
+    "pinned_sha": "2f101d2",
+    "note": "Vendored contracts are semantic adaptations. This manifest maps each vendored file to the upstream sources whose invariants it depends on. contract_sync.py verifies those invariants still hold upstream."
+  },
+  "contracts": {
+    "SELF/blocks/gates.md": {
+      "upstream_sources": [
+        "SELF/blocks/delivery-loop.md",
+        "skills/product/spec_scaffold.py",
+        "skills/product/ship_loop.py"
+      ],
+      "markers": {
+        "skills/product/spec_scaffold.py": ["- Before:", "- Blocking:", "- Check:"],
+        "skills/product/ship_loop.py": ["GATES.md"]
+      }
+    },
+    "SELF/blocks/evidence-bundle.md": {
+      "upstream_sources": [
+        "SELF/blocks/evidence.md",
+        "skills/harness/evidence.py"
+      ],
+      "markers": {
+        "skills/harness/evidence.py": ["sha256", "manifest"]
+      }
+    },
+    "SELF/blocks/loop.md": {
+      "upstream_sources": [
+        "SELF/blocks/delivery-loop.md",
+        "skills/product/ship_loop.py"
+      ],
+      "markers": {
+        "skills/product/ship_loop.py": ["LOOP.state.json", "GATES.md"]
+      }
+    },
+    "SELF/blocks/audit-verdicts.md": {
+      "upstream_sources": [
+        ".claude/agents/delivery-auditor.md",
+        "skills/product/review_delivery.py"
+      ],
+      "markers": {
+        ".claude/agents/delivery-auditor.md": ["AUDIT:", "PASS", "CONCERNS", "BLOCK"]
+      }
+    }
+  }
+}

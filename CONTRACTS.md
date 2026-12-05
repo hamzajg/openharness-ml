@@ -22,6 +22,34 @@ Vendored files carry the do-not-diverge header. To re-sync: diff against
 the upstream source paths above, port semantic changes, bump the sha
 recorded here.
 
+### Sync checking
+
+`skills/contract_sync.py` verifies the vendored contracts mechanically.
+Upstream has no literal counterpart files — the semantics live in
+skills/agents — so sync is defined as *invariant preservation*: each
+vendored contract maps (in `SELF/sync.json`) to the upstream files and
+semantic markers it depends on. The checker verifies:
+
+1. each vendored file still carries the do-not-diverge header,
+2. each upstream source file exists,
+3. each required marker (e.g. `- Before:`/`- Blocking:` gate fields,
+   `sha256`/`manifest` in evidence.py, `AUDIT:` verdict tokens) is still
+   present upstream,
+4. reports whether upstream HEAD moved past the pinned sha (warning,
+   not failure — review recommended).
+
+Run it:
+
+```bash
+python3 skills/contract_sync.py            # uses ../openharness or $OPENHARNESS_HOME
+python3 skills/contract_sync.py --json     # machine-readable
+```
+
+Exit 0 = in sync; exit 1 = drift detected (missing header, upstream
+file, or marker); exit 2 = usage error. When upstream semantics change
+deliberately, update the vendored file AND the markers in
+`SELF/sync.json` in the same commit.
+
 ## ML-specific contracts (owned by openharness-ml)
 
 | Contract | File | Status |
