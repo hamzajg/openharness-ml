@@ -20,8 +20,8 @@ Usage:
   selection.py --exp <name> --record --run <run-id> [--source tune|loop]
                [--iteration N] [--metric <key>] [--repo-root .]
   selection.py --exp <name> --finalize --selected <run-id>
-               [--metric <key>] [--select-split val] [--report-split test]
-               [--repo-root .]
+               [--metric <key>] [--correction sidak|bonferroni] [--p <float>]
+               [--select-split val] [--report-split test] [--repo-root .]
   selection.py --exp <name> --check [--repo-root .]
 
 Exit 0 on success/compliant, 1 when `--check` finds a violation, 2 on
@@ -121,6 +121,41 @@ def run_metrics(expd, run_id):
     return read_json(os.path.join(rd, "metrics.json")) or {}
 
 
+# ---------- selection correction (ADR 0003 §3) ----------
+
+CORRECTIONS = ("sidak", "bonferroni")
+
+
+def sidak(p, k):
+    """Šidák: 1 − (1 − p)^K — P(at least one of K looks this good by chance)."""
+    return 1.0 - (1.0 - p) ** k
+
+
+def bonferroni(p, k):
+    """Bonferroni: min(1, K·p) — conservative, order-free."""
+    return min(1.0, k * p)
+
+
+def apply_correction(method, p, k):
+    """Correct a candidate p for K trials; None when there was no search."""
+    if p is None or k <= 1:
+        return None
+    return bonferroni(p, k) if method == "bonferroni" else sidak(p, k)
+
+
+def candidate_p(expd, metric):
+    """The selected metric's p from evaluation.json (reused from evaluate.py)."""
+    ev = read_json(os.path.join(expd, "evaluation.json"))
+    if not isinstance(ev, dict):
+        return None
+    for c in ev.get("comparisons") or []:
+        if isinstance(c, dict) and c.get("metric") == metric:
+            v = c.get("p_value")
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return float(v)
+    return None
+
+
 def cmd_record(args, ctx):
     root, expd, name = ctx
     ledger = load_ledger(expd) or {"schema": TRIALS_SCHEMA, "experiment": name,
@@ -164,6 +199,13 @@ def cmd_finalize(args, ctx):
         return 2
     plan = parse_search_plan(read_text(os.path.join(expd, "EXP.md")))
     metric = args.metric or (ledger or {}).get("metric") or plan["metric"]
+    k = len(ids)
+    p_sel = args.p if args.p is not None else candidate_p(expd, metric)
+    if k <= 1:
+        correction, p_adj = "not_applicable", None
+    else:
+        correction = args.correction
+        p_adj = apply_correction(correction, p_sel, k)
     sel = {
         "schema": SELECTION_SCHEMA,
         "experiment": name,
@@ -171,13 +213,19 @@ def cmd_finalize(args, ctx):
         "metric": metric,
         "select_split": args.select_split or plan["select_split"] or "val",
         "report_split": args.report_split or plan["report_split"] or "test",
-        "trials": len(ids),
+        "trials": k,
         "trial_ids": ids,
         "selected": args.selected,
+        "correction": correction,
+        "p_selection": p_sel,
+        "p_selection_adjusted": p_adj,
     }
     write_json(os.path.join(expd, "selection.json"), sel)
-    print(f"selection frozen: selected={args.selected} K={len(ids)} "
-          f"({sel['select_split']}→{sel['report_split']})")
+    corr = ("no search" if correction == "not_applicable"
+            else f"{correction} p {p_sel}→{p_adj}" if p_adj is not None
+            else f"{correction} (no p available)")
+    print(f"selection frozen: selected={args.selected} K={k} "
+          f"({sel['select_split']}→{sel['report_split']}; {corr})")
     return 0
 
 
@@ -220,6 +268,27 @@ def validate_selection(expd):
                             f"with the ledger ({k} trials)")
         if sorted(tids) != sorted(ids):
             problems.append("selection.json trial_ids disagree with the ledger")
+    corr = sel.get("correction")
+    p_sel = sel.get("p_selection")
+    p_adj = sel.get("p_selection_adjusted")
+    if k > 1:
+        if corr not in CORRECTIONS:
+            problems.append(f"selection.json correction must be one of "
+                            f"{CORRECTIONS} when K > 1 (got {corr!r})")
+        if p_adj is not None and (not isinstance(p_adj, (int, float))
+                                  or isinstance(p_adj, bool)
+                                  or not 0.0 <= float(p_adj) <= 1.0):
+            problems.append("selection.json p_selection_adjusted must be a "
+                            "probability in [0, 1]")
+        if isinstance(p_sel, (int, float)) and not isinstance(p_sel, bool) \
+                and corr in CORRECTIONS:
+            expect = apply_correction(corr, float(p_sel), k)
+            if p_adj is None or abs(float(p_adj) - expect) > 1e-9:
+                problems.append("selection.json p_selection_adjusted does not "
+                                "match the stated correction of p_selection over K")
+    elif corr not in (None, "not_applicable"):
+        problems.append("selection.json correction must be 'not_applicable' "
+                        "when K <= 1")
     return problems
 
 
@@ -247,6 +316,10 @@ def main():
     ap.add_argument("--iteration", type=int, default=0)
     ap.add_argument("--selected", default=None, help="winning run-id (with --finalize)")
     ap.add_argument("--metric", default=None, help="ranking metric key")
+    ap.add_argument("--correction", default="sidak", choices=list(CORRECTIONS),
+                    help="multiplicity correction over K (default: sidak)")
+    ap.add_argument("--p", type=float, default=None,
+                    help="candidate p (default: reuse evaluation.json's p_value)")
     ap.add_argument("--select-split", default=None)
     ap.add_argument("--report-split", default=None)
     args = ap.parse_args()
