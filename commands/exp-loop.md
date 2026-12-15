@@ -26,8 +26,14 @@ budget, acting on each directive until DECIDE/finish.
    - `EVALUATE` → `compare.py` + write/update EVALUATION.md (`/eval`).
    - `RECORD` → `track.py register` + `oracle.py record`.
    - `DECIDE` → choose outcome from evidence:
-     - `advance` — all success criteria met by VERIFIED runs
-     - `iterate` — unmet but budget remains; propose next config
+     - `advance` — all success criteria met by VERIFIED runs; run
+       `selection.py --exp <name> --check` first (a recorded search must
+       reconcile with the plan), then the oracle's own `selection.json` guard
+       applies.
+     - `iterate` — unmet but budget remains; propose next config. Each
+       `iterate` is an **additional trial**: record it with
+       `selection.py --exp <name> --record --run <id> --source loop`
+       (`selection-contract.md` §1).
      - `escalate` — contradictory results, UNVERIFIED claims, auditor BLOCK
      - `stop` — budget exhausted or criteria unreachable
 3. Stop conditions: `finish` preconditions met → run auditor (`auditor`
@@ -41,6 +47,8 @@ budget, acting on each directive until DECIDE/finish.
   route around it; fix the gate or raise the budget in EXP.md.
 - Every iteration must leave evidence: a run dir, an EVALUATION.md update,
   or a recorded gate/decision.
+- Every `iterate` is a trial: the search is counted, corrected, and the
+  winner confirmed before `advance` (`selection-contract.md`).
 - Delegate by role: `data-engineer` for data issues, `model-trainer` for
   entrypoint/config changes, `experiment-analyst` for metric reasoning,
   `auditor` for independent verification.

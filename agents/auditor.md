@@ -25,6 +25,9 @@ BLOCK` in `experiments/<exp>/AUDIT.md`.
   check on `EVALUATION.md`; a FAIL is CONCERNS/BLOCK
 - `python skills/evaluate.py` — re-derive `evaluation.json` from the runs
   and confirm the recorded numbers/verdicts match
+- `python skills/selection.py --check` — reconcile the recorded search
+  (K, the correction, the confirmation) against `trials.json` and the
+  `## Search plan`
 - `python skills/compare.py` — re-run significance/regression checks
 - `python skills/data_audit.py` — re-check leakage/balance claims
 - `python skills/data_audit.py --dataset <content-sha>` — data-contract
@@ -46,6 +49,25 @@ Before PASS on any claim-bearing result (`evaluation-contract.md`):
 - `robustness.regressed_slices` is empty, or the slice regression is
   surfaced in `EVALUATION.md` and the DECIDE outcome.
 - Every number in `EVALUATION.md` exists in `evaluation.json`.
+
+## Selection check
+
+Before PASS on any result whose candidate was *searched* (`selection-
+contract.md`) — a `## Search plan` in EXP.md, trials in `trials.json`, or
+K > 1 in `selection.json`:
+
+- `selection.py --check --exp <name>` exits 0 — K reconciles with the ledger
+  and `trial_ids`, the correction matches the stated method over K, and, when
+  K > 1, a distinct confirmation is recorded.
+- K is reconciled with the **pre-registered plan**: a trial count beyond the
+  `## Search plan` (or a plan edited mid-search) is a forking-path CONCERN —
+  record it, do not drop it silently.
+- Confirmation runs exist, are fresh (new seeds, distinct from every trial
+  and the selected run), and were executed on the held-out split *after*
+  selection.
+- `evaluate.py --check` exits 0 — the `evaluation.json` `selection` block
+  cites the search, and no `improved` verdict rests on an unconfirmed,
+  uncorrected selected candidate.
 
 ## Data-contract check
 

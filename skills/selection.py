@@ -336,8 +336,34 @@ def validate_selection(expd):
     return problems
 
 
+def plan_warnings(expd):
+    """Forking-path warnings: the recorded search outran the pre-registered plan.
+
+    Pre-registration is stated, not enforced (ADR 0003 §5): trials beyond the
+    plan, or a plan edited after the search began, are CONCERNS for the auditor
+    — visible, but they never block the loop.
+    """
+    warnings = []
+    ledger = load_ledger(expd)
+    if not isinstance(ledger, dict):
+        return warnings
+    k = len(ledger_trial_ids(ledger))
+    planned = ledger.get("planned")
+    if isinstance(planned, int) and k > planned:
+        warnings.append(f"{k} trials recorded but the pre-registered plan allows "
+                        f"{planned} — forking path (CONCERNS)")
+    plan = parse_search_plan(read_text(os.path.join(expd, "EXP.md")))
+    if plan["planned"] is not None and isinstance(planned, int) \
+            and plan["planned"] != planned:
+        warnings.append(f"ledger planned={planned} disagrees with the EXP.md plan "
+                        f"{plan['planned']} — the plan changed after the search began")
+    return warnings
+
+
 def cmd_check(args, ctx):
     root, expd, name = ctx
+    for w in plan_warnings(expd):
+        print(f"WARN: {w}", file=sys.stderr)
     problems = validate_selection(expd)
     if problems:
         for p in problems:

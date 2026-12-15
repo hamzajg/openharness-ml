@@ -466,9 +466,49 @@ def check(expd, repo_root=None):
         for rid in (ev.get("baseline") or []) + (ev.get("candidates") or []):
             if isinstance(rid, str) and rid not in text:
                 problems.append(f"run-id '{rid}' in evaluation.json absent from EVALUATION.md")
+        problems.extend(selection_consistency(expd, ev, text))
     for metric in exp_criteria_metrics(expd):
         if metric not in text:
             problems.append(f"EXP.md success criterion '{metric}' absent from EVALUATION.md")
+    return problems
+
+
+def selection_consistency(expd, ev, text):
+    """Cross-check evaluation.json's `selection` block against the record (P3.4).
+
+    A claim resting on a recorded search must cite that search: the selected
+    and confirmation run-ids appear in the prose, the block agrees with
+    `selection.json`, and no `improved` verdict stands on an unconfirmed
+    selected candidate.
+    """
+    problems = []
+    sel_rec = selection_block(expd)
+    sel_block = ev.get("selection")
+    if isinstance(sel_block, dict):
+        cited = [sel_block.get("selected")]
+        cited += [c for c in (sel_block.get("confirmation") or []) if isinstance(c, str)]
+        for rid in cited:
+            if isinstance(rid, str) and rid and rid not in text:
+                problems.append(f"selection run-id '{rid}' in evaluation.json "
+                                "absent from EVALUATION.md")
+        if sel_rec is not None:
+            if sel_block.get("trials") != sel_rec.get("trials"):
+                problems.append("evaluation.json selection.trials disagrees with selection.json")
+            if sel_block.get("selected") != sel_rec.get("selected"):
+                problems.append("evaluation.json selection.selected disagrees with selection.json")
+            if bool(sel_block.get("confirmed")) != bool(sel_rec.get("confirmed")):
+                problems.append("evaluation.json selection.confirmed disagrees with selection.json")
+    elif isinstance(sel_rec, dict) and isinstance(sel_rec.get("trials"), int) \
+            and sel_rec["trials"] > 1:
+        problems.append("selection.json records a search (K > 1) but evaluation.json "
+                        "has no selection block")
+    if isinstance(sel_rec, dict) and isinstance(sel_rec.get("trials"), int) \
+            and sel_rec["trials"] > 1 and not sel_rec.get("confirmed"):
+        for c in ev.get("comparisons") or []:
+            if isinstance(c, dict) and c.get("metric") == sel_rec.get("metric") \
+                    and c.get("verdict") == "improved":
+                problems.append("evaluation.json reports 'improved' for the selected "
+                                "metric without a confirmation")
     return problems
 
 
