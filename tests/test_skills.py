@@ -302,10 +302,20 @@ class TestEvaluate(unittest.TestCase):
         write(rd / "provenance.json", json.dumps(prov))
         return rd
 
-    def _args(self, root, baseline, candidate, metric=None):
+    def _args(self, root, baseline, candidate, metric=None, slices=None):
         return argparse.Namespace(
             exp="exp1", repo_root=str(root), export=None, baseline=baseline,
-            candidate=candidate, metric=metric, split="test", alpha=0.05)
+            candidate=candidate, metric=metric, split="test", alpha=0.05,
+            slices=slices, slice_tolerance=0.0)
+
+    def _run_pred(self, root, rid, metrics, records, ref=None):
+        rd = self._run(root, rid, metrics, ref=ref)
+        art = Path(root) / "artifacts" / "predictions" / rid
+        art.mkdir(parents=True, exist_ok=True)
+        write(art / "preds.json", json.dumps(records))
+        write(rd / "manifest.json", json.dumps({"artifacts": [
+            {"path": f"artifacts/predictions/{rid}/preds.json", "kind": "predictions"}]}))
+        return rd
 
     def test_t_crit_known_values(self):
         self.assertAlmostEqual(evaluate.t_crit(1, 0.05), 12.706, places=2)
@@ -376,6 +386,49 @@ class TestEvaluate(unittest.TestCase):
             out = Path(td) / "experiments" / "exp1" / "evaluation.json"
             evaluate.write_json(str(out), doc)
             self.assertTrue(oracle.evaluation_ready(str(out.parent))[0])
+
+    def test_slices_flag_regression(self):
+        with tempfile.TemporaryDirectory() as td:
+            b_recs = [{"y_true": 1, "y_pred": 1, "group": "a"},
+                      {"y_true": 1, "y_pred": 1, "group": "b"}]
+            c_recs = [{"y_true": 1, "y_pred": 1, "group": "a"},
+                      {"y_true": 1, "y_pred": 0, "group": "b"}]
+            self._run_pred(td, "b0", {"accuracy": 1.0}, b_recs)
+            self._run_pred(td, "c0", {"accuracy": 0.5}, c_recs)
+            doc = evaluate.build(
+                self._args(td, "b0", "c0", metric="accuracy", slices="group"))
+            rows = {s["value"]: s for s in doc["slices"]}
+            self.assertEqual(rows["a"]["verdict"], "within-tolerance")
+            self.assertEqual(rows["b"]["verdict"], "regressed")
+            self.assertEqual(doc["robustness"]["verdict"], "slice-regression")
+            self.assertIn("b", doc["robustness"]["regressed_slices"])
+            self.assertEqual(doc["robustness"]["worst_slice"], "b")
+
+    def test_slices_absent_predictions_not_applicable(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._run(td, "b0", {"accuracy": 0.8})
+            self._run(td, "c0", {"accuracy": 0.9})
+            doc = evaluate.build(
+                self._args(td, "b0", "c0", metric="accuracy", slices="group"))
+            self.assertIn("not_applicable", doc["slices"])
+            self.assertIn("not_applicable", doc["robustness"])
+            self.assertIn("not_applicable", doc["calibration"])
+
+    def test_calibration_ece_from_synthetic(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = [{"y_true": 1, "y_pred": 1, "prob": 0.9},
+                    {"y_true": 1, "y_pred": 1, "prob": 0.8},
+                    {"y_true": 0, "y_pred": 0, "prob": 0.2},
+                    {"y_true": 0, "y_pred": 0, "prob": 0.1}]
+            self._run_pred(td, "c0", {"accuracy": 1.0}, recs)
+            self._run(td, "b0", {"accuracy": 1.0})
+            doc = evaluate.build(self._args(td, "b0", "c0", metric="accuracy"))
+            cal = doc["calibration"]
+            exp_ece = (abs(1 - 0.9) + abs(1 - 0.8)
+                       + abs(0 - 0.2) + abs(0 - 0.1)) / 4
+            self.assertAlmostEqual(cal["ece"], exp_ece, places=6)
+            self.assertAlmostEqual(cal["brier"], 0.025, places=6)
+            self.assertEqual(cal["n"], 4)
 
     def test_cli_help_exits_zero(self):
         rc = subprocess.run([sys.executable, str(SKILLS / "evaluate.py"), "--help"],

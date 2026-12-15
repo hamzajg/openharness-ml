@@ -16,12 +16,22 @@ One run per side has no interval: it is reported UNDETERMINED, never a bare
 number. Two runs whose dataset content+split hashes differ are INCOMPARABLE
 (compare.py signature) and are not compared.
 
+When `--slices <field>` names a column in the run's predictions artifact
+(kind: predictions in manifest.json, artifact-contract.md), per-slice
+metrics, the worst slice, and the max slice gap vs baseline are recorded,
+and a slice regression beyond --slice-tolerance is flagged. When a
+predictions artifact carries per-sample probabilities, ECE / Brier /
+reliability bins are recorded. Absent an artifact, those sections are
+`{"not_applicable": "<reason>"}` — a recorded fact, never a silent gap
+(evaluation-contract.md).
+
 Stdlib only, deterministic, no network.
 
 Usage:
   evaluate.py --exp <name> --baseline <run-id[,run-id…]>
               --candidate <run-id[,run-id…]> [--metric <key>]
-              [--split test] [--alpha 0.05] [--out <path>] [--repo-root .]
+              [--slices <field>] [--split test] [--alpha 0.05]
+              [--out <path>] [--repo-root .]
   evaluate.py --export <track.json> --baseline <ids> --candidate <ids> \\
               --exp <name> [--out <path>]
 
@@ -189,6 +199,171 @@ def split_ids(s):
     return [x.strip() for x in s.split(",") if x.strip()]
 
 
+# ---------- predictions artifact (ADR 0002 §4) ----------
+
+_ACCURACY_HINTS = ("acc", "accuracy", "correct", "precision", "recall", "f1")
+
+
+def find_predictions(run_dir, repo_root):
+    """Path to a run's predictions artifact (manifest kind: predictions), or None."""
+    man = compare.read_json(os.path.join(run_dir, "manifest.json"))
+    for art in man.get("artifacts") or []:
+        if not isinstance(art, dict) or art.get("kind") != "predictions":
+            continue
+        p = art.get("path")
+        if not p:
+            continue
+        if not os.path.isabs(p):
+            p = os.path.join(repo_root, p)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def load_records(path):
+    """Per-sample records from a JSON array, JSONL, or {"records": [...]} file."""
+    try:
+        if path.endswith(".jsonl"):
+            with open(path) as f:
+                return [json.loads(line) for line in f if line.strip()]
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return []
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("records", "predictions", "samples", "items"):
+            if isinstance(data.get(key), list):
+                return data[key]
+    return []
+
+
+def sample_value(rec, metric_key):
+    """Per-sample value for a metric: metrics{} > field > derived from y_true/y_pred."""
+    if not isinstance(rec, dict):
+        return None
+    sub = rec.get("metrics")
+    if isinstance(sub, dict) and isinstance(sub.get(metric_key), (int, float)) \
+            and not isinstance(sub.get(metric_key), bool):
+        return float(sub[metric_key])
+    v = rec.get(metric_key)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    yt, yp = rec.get("y_true"), rec.get("y_pred")
+    if yt is not None and yp is not None:
+        correct = 1.0 if yt == yp else 0.0
+        k = metric_key.lower()
+        if any(h in k for h in _ACCURACY_HINTS):
+            return correct
+        if "error" in k or k in ("err", "loss"):
+            return 1.0 - correct
+    return None
+
+
+def slice_groups(records, field, metric_key):
+    """{slice value: [per-sample metric values]} over records carrying `field`."""
+    groups = {}
+    for rec in records:
+        if not isinstance(rec, dict) or rec.get(field) is None:
+            continue
+        val = sample_value(rec, metric_key)
+        if val is not None:
+            groups.setdefault(str(rec[field]), []).append(val)
+    return groups
+
+
+def compute_slices(base_pred, cand_pred, field, metric_key, higher_better, tol,
+                   incomparable):
+    """(slices, robustness), each a list/dict or {"not_applicable": reason}."""
+    if incomparable:
+        na = {"not_applicable": "datasets are incomparable (dataset/split hash differs)"}
+        return na, na
+    if not field:
+        na = {"not_applicable": "no slice field declared (--slices)"}
+        return na, na
+    if not (base_pred and cand_pred):
+        na = {"not_applicable": "no predictions artifact registered in both runs"}
+        return na, na
+    bg = slice_groups(load_records(base_pred), field, metric_key)
+    cg = slice_groups(load_records(cand_pred), field, metric_key)
+    common = sorted(set(bg) & set(cg))
+    if not common:
+        na = {"not_applicable": f"slice field '{field}' or per-sample "
+              f"'{metric_key}' values absent from the artifact"}
+        return na, na
+    rows, deltas = [], []
+    for v in common:
+        b, c = mean(bg[v]), mean(cg[v])
+        delta = c - b
+        perf = delta if higher_better else -delta
+        rows.append({
+            "field": field, "value": v, "metric": metric_key,
+            "baseline": {"mean": b, "n": len(bg[v])},
+            "candidate": {"mean": c, "n": len(cg[v])},
+            "delta": delta,
+            "verdict": ("regressed" if perf < -tol
+                        else "improved" if perf > tol else "within-tolerance"),
+        })
+        deltas.append((v, delta, perf))
+    regressed = [v for v, _, perf in deltas if perf < -tol]
+    robustness = {
+        "worst_slice": min(deltas, key=lambda x: x[2])[0],
+        "max_slice_gap": max(abs(d) for _, d, _ in deltas),
+        "tolerance": tol,
+        "regressed_slices": regressed,
+        "verdict": "slice-regression" if regressed else "ok",
+    }
+    return rows, robustness
+
+
+def _prob_of(rec):
+    p = rec.get("prob")
+    if isinstance(p, (int, float)) and not isinstance(p, bool):
+        return float(p)
+    probs = rec.get("probs")
+    if isinstance(probs, list) and len(probs) >= 2 and isinstance(probs[1], (int, float)):
+        return float(probs[1])  # binary convention: index 1 = positive class
+    return None
+
+
+def _label_of(rec):
+    y = rec.get("y_true")
+    if isinstance(y, bool):
+        return 1 if y else 0
+    if isinstance(y, (int, float)) and not isinstance(y, bool):
+        return int(y)
+    return None
+
+
+def calibration(records, bins=10):
+    """Binary ECE / Brier / reliability bins from per-sample probabilities."""
+    pairs = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        p, y = _prob_of(rec), _label_of(rec)
+        if p is not None and y in (0, 1):
+            pairs.append((min(1.0, max(0.0, p)), y))
+    if not pairs:
+        return None
+    n = len(pairs)
+    brier = sum((p - y) ** 2 for p, y in pairs) / n
+    edges = [i / bins for i in range(bins + 1)]
+    out, ece = [], 0.0
+    for i in range(bins):
+        lo, hi = edges[i], edges[i + 1]
+        sel = [(p, y) for p, y in pairs if lo < p <= hi or (i == 0 and p == 0.0)]
+        if not sel:
+            continue
+        conf = sum(p for p, _ in sel) / len(sel)
+        acc = sum(y for _, y in sel) / len(sel)
+        ece += (len(sel) / n) * abs(acc - conf)
+        out.append({"bin": [round(lo, 4), round(hi, 4)], "count": len(sel),
+                    "confidence": conf, "accuracy": acc})
+    return {"ece": ece, "brier": brier, "bins": out, "n": n}
+
+
 def build(args):
     repo_root = os.path.abspath(args.repo_root)
     base_ids = split_ids(args.baseline)
@@ -265,6 +440,28 @@ def build(args):
                 compare.higher_is_better(key),
                 c["baseline"]["n"], c["candidate"]["n"])
 
+    # predictions-derived sections: slices/robustness + calibration (ADR 0002 §3-4)
+    base_dir = per_run[base_ids[0]].get("dir")
+    cand_dir = per_run[cand_ids[0]].get("dir")
+    primary = args.metric or shared[0]
+    higher_better = compare.higher_is_better(primary)
+    base_pred = find_predictions(base_dir, repo_root) if base_dir else None
+    cand_pred = find_predictions(cand_dir, repo_root) if cand_dir else None
+
+    slices, robustness = compute_slices(
+        base_pred, cand_pred, args.slices, primary, higher_better,
+        args.slice_tolerance, incomparable)
+
+    calib = None
+    for pred in (cand_pred, base_pred):
+        if pred:
+            calib = calibration(load_records(pred))
+            if calib is not None:
+                break
+    if calib is None:
+        calib = {"not_applicable":
+                 "no per-sample probabilities in a predictions artifact"}
+
     doc = {
         "schema": SCHEMA,
         "experiment": exp_name,
@@ -277,6 +474,9 @@ def build(args):
         "correction": "holm",
         "alpha": args.alpha,
         "comparisons": comparisons,
+        "slices": slices,
+        "robustness": robustness,
+        "calibration": calib,
     }
     return doc
 
@@ -302,6 +502,21 @@ def summarize(doc):
               f"{c['candidate']['mean']:>12.4g} {c['delta']:>+10.3g} "
               f"{p:>8}  {c['verdict']}")
 
+    if isinstance(doc.get("slices"), list):
+        print("\nslices:")
+        for s in doc["slices"]:
+            print(f"  {s['field']}={s['value']:<10} {s['metric']} "
+                  f"base={s['baseline']['mean']:.4g} cand={s['candidate']['mean']:.4g} "
+                  f"Δ={s['delta']:+.3g}  {s['verdict']}")
+        r = doc["robustness"]
+        print(f"  worst slice: {r['worst_slice']}  max gap: {r['max_slice_gap']:.3g}  "
+              f"{r['verdict']}")
+
+    cal = doc.get("calibration")
+    if isinstance(cal, dict) and "ece" in cal:
+        print(f"\ncalibration: ECE={cal['ece']:.4g}  Brier={cal['brier']:.4g}  "
+              f"n={cal['n']}")
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
@@ -312,6 +527,10 @@ def main():
     ap.add_argument("--baseline", required=True, help="baseline run-id[,run-id…]")
     ap.add_argument("--candidate", required=True, help="candidate run-id[,run-id…]")
     ap.add_argument("--metric", default=None, help="restrict to one metric key")
+    ap.add_argument("--slices", default=None,
+                    help="predictions-artifact column to slice by (e.g. group)")
+    ap.add_argument("--slice-tolerance", type=float, default=0.0,
+                    help="allowed per-slice regression before a slice is flagged (default 0)")
     ap.add_argument("--split", default="test", help="held-out split judged (default: test)")
     ap.add_argument("--alpha", type=float, default=0.05, help="significance level (default 0.05)")
     ap.add_argument("--out", default=None, help="output path (default experiments/<exp>/evaluation.json)")
