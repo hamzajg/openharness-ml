@@ -5,9 +5,9 @@ deterministic stdlib-only Python; agents/commands orchestrate.
 
 ## Layout
 
-- `commands/` + `.claude/commands/` + `.opencode/commands/` — 9 commands
+- `commands/` + `.claude/commands/` + `.opencode/commands/` — 10 commands
   (`/init /experiment /tune /finetune /eval /data /model-card /exp-loop
-  /challenge-decision`), unprefixed by naming rule.
+  /challenge-decision /serve`), unprefixed by naming rule.
 - `agents/` — data-engineer, model-trainer, experiment-analyst, auditor.
   Auditor never trains or modifies runs/code; write-restricted to AUDIT.md.
 - `skills/` — `oracle.py` (state machine), `run_experiment.py`,
@@ -25,7 +25,7 @@ deterministic stdlib-only Python; agents/commands orchestrate.
 
 - Tests: `python3 -m pytest tests/ -q` (or `python3 -m unittest`)
 - Skill smoke: `python3 skills/<name>.py --help` must exit 0
-- CI: `.github/workflows/ci.yml` runs both on Python 3.12
+- CI: `.github/workflows/ci.yml` runs both on Python 3.13
 
 ## Conventions
 

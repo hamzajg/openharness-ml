@@ -73,6 +73,24 @@ def parse_metrics(text):
     return metrics
 
 
+ARTIFACT_KINDS = ("checkpoint", "dataset", "predictions", "log")
+_KIND_HINTS = (
+    ("checkpoint", ("checkpoint", "ckpt", "weights", "model",
+                    ".pt", ".pth", ".safetensors", ".bin", ".onnx")),
+    ("dataset", ("dataset", "datasets", ".csv", ".jsonl", ".parquet")),
+    ("predictions", ("prediction", "predictions", "preds")),
+)
+
+
+def classify_artifact(path):
+    """Best-effort artifact kind from its path (artifact-contract.md)."""
+    p = path.lower()
+    for kind, hints in _KIND_HINTS:
+        if any(h in p for h in hints):
+            return kind
+    return "log"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -92,7 +110,9 @@ def main():
     ap.add_argument("--nondeterminism-note", default=None)
     ap.add_argument("--preprocessing-hash", default=None)
     ap.add_argument("--artifact", action="append",
-                    help="artifact path to register in manifest.json (repeatable)")
+                    help="artifact to register in manifest.json (repeatable); "
+                         "path, or kind=path to set kind explicitly "
+                         "(kind in checkpoint|dataset|predictions|log)")
     args = ap.parse_args()
 
     if args.entrypoint and args.entrypoint[0] == "--":
@@ -189,20 +209,24 @@ def main():
 
     # 5. Manifest: status + artifact references.
     artifacts = []
-    for apath in args.artifact or []:
-        apath_abs = apath if os.path.isabs(apath) else os.path.join(repo_root, apath)
+    for spec in args.artifact or []:
+        kind_override, sep, rest = spec.partition("=")
+        if not (sep and kind_override in ARTIFACT_KINDS):
+            kind_override, rest = None, spec
+        apath_abs = rest if os.path.isabs(rest) else os.path.join(repo_root, rest)
         if not os.path.exists(apath_abs):
-            print(f"warning: artifact not found: {apath}", file=sys.stderr)
+            print(f"warning: artifact not found: {rest}", file=sys.stderr)
             continue
+        kind = kind_override or classify_artifact(rest)
         artifacts.append({
             "path": os.path.relpath(apath_abs, repo_root),
             "sha256": sha256_file(apath_abs) if os.path.isfile(apath_abs) else env_capture.dir_hash(apath_abs),
             "size_bytes": (os.path.getsize(apath_abs) if os.path.isfile(apath_abs)
                            else sum(os.path.getsize(os.path.join(r, fn))
                                     for r, _, fns in os.walk(apath_abs) for fn in fns)),
-            "kind": "checkpoint | dataset | predictions | log",
+            "kind": kind,
             "created": datetime.now(timezone.utc).isoformat(),
-            "resumable": True,
+            "resumable": kind in ("checkpoint", "dataset"),
         })
     status = "COMPLETE" if (complete and metrics and proc.returncode == 0) else "UNVERIFIED"
     manifest = {

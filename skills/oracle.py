@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 STATES = ["FRAME", "GATES", "CONFIGURE", "TRAIN", "EVALUATE", "RECORD", "DECIDE"]
 DECISIONS = {"advance", "iterate", "escalate", "stop"}
 GATE_STATUSES = {"met", "waived", "failed"}
+VALID_BEFORE = {"frame", "configure", "train", "evaluate", "record", "decide"}
 MAX_EVENTS = 200
 
 
@@ -78,7 +79,7 @@ def parse_gates(gates_md):
     gates = {}
     current = None
     for line in gates_md.splitlines():
-        m = re.match(r"^##\s+G(\d+)\s+—\s+(.*)$", line)
+        m = re.match(r"^##\s+G(\d+)\s*[—–-]\s+(.*)$", line)
         if m:
             current = f"G{m.group(1)}"
             gates[current] = {"title": m.group(2).strip(), "fields": {}}
@@ -132,6 +133,7 @@ def load_state(expd):
 
 def save_state(expd, state):
     state["events"] = state.get("events", [])[-MAX_EVENTS:]
+    state["updated"] = utcnow()
     tmp = os.path.join(expd, "LOOP.state.json.tmp")
     with open(tmp, "w") as f:
         json.dump(state, f, indent=2, sort_keys=True)
@@ -219,6 +221,10 @@ def gate_blockers(state, gates, upto_state):
     for gid, g in gates.items():
         f = g["fields"]
         before = f.get("before", "").lower()
+        # an invalid Before value blocks every phase until fixed (gates.md)
+        if before and before not in VALID_BEFORE:
+            blockers.append((gid, f"{g['title']} — invalid Before: '{before}'"))
+            continue
         blocking = f.get("blocking", "yes").lower() != "no"
         if not blocking:
             continue
@@ -560,7 +566,10 @@ def cmd_finish(args, ctx):
         problems.append("EVALUATION.md missing or empty")
     audit = read_text(audit_md)
     audit_verdict = None
-    m = re.search(r"AUDIT:\s*(PASS|CONCERNS|BLOCK)", audit)
+    # A filled verdict is a line `AUDIT: <verdict>` with nothing after it; the
+    # template line `AUDIT: PASS | CONCERNS | BLOCK` is NOT a verdict
+    # (audit-verdicts.md).
+    m = re.search(r"(?m)^\s*AUDIT:\s*(PASS|CONCERNS|BLOCK)\s*$", audit)
     if m:
         audit_verdict = m.group(1)
     override = re.search(r"(?i)audit override", exp_md)
@@ -579,6 +588,8 @@ def cmd_finish(args, ctx):
         # surface as a warning, not a hard fail
         print(f"warning: {len(unverified)} UNVERIFIED run(s) present: "
               f"{[r['run_id'] for r in unverified]}")
+    if outcome == "advance" and not verified_claims:
+        problems.append("advance requires ≥1 VERIFIED run supporting the claim")
     if problems:
         for p in problems:
             print(f"cannot finish: {p}", file=sys.stderr)

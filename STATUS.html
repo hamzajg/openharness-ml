@@ -48,7 +48,7 @@
 <div class="wrap">
 
 <h1>openharness-ml — Status Report</h1>
-<div class="sub">Generated 2026-12-04 · repo <code>/home/kali/factory/openharness-ml</code> · branch <code>main</code></div>
+<div class="sub">Generated 2026-12-04 · repo <code>~/factory/openharness-ml</code> · branch <code>main</code></div>
 
 <h2>Headline</h2>
 <div class="grid">
@@ -56,11 +56,11 @@
     <div class="v"><span class="pill p-green">BOOTSTRAPPED</span></div>
     <div class="muted">9 commits · clean tree · pushed to GitHub</div></div>
   <div class="card"><div class="k">Commands</div>
-    <div class="v">9</div><div class="muted">canonical + .claude + .opencode wrappers</div></div>
+    <div class="v">10</div><div class="muted">canonical + .claude + .opencode wrappers</div></div>
   <div class="card"><div class="k">Agents</div>
     <div class="v">4</div><div class="muted">data-engineer · model-trainer · experiment-analyst · auditor</div></div>
   <div class="card"><div class="k">Skills</div>
-    <div class="v">7</div><div class="muted">all <code>--help</code> verified</div></div>
+    <div class="v">8</div><div class="muted">all <code>--help</code> verified</div></div>
   <div class="card"><div class="k">Contracts</div>
     <div class="v">6</div><div class="muted">4 vendored shared · 2 ML-owned</div></div>
 </div>
@@ -124,13 +124,13 @@ naive-Bayes text classifier + synthetic 3-class sentiment corpus.</p>
 <h2>Repository layout</h2>
 <div class="tree">openharness-ml/
 ├── README.md · CONTRACTS.md · .gitignore · ENV.md
-├── commands/            9 canonical command defs
-├── .claude/commands/    9 wrappers      .opencode/commands/  9 wrappers
+├── commands/            10 canonical command defs
+├── .claude/commands/    10 wrappers     .opencode/commands/  10 wrappers
 ├── agents/              4 canonical roles
 ├── .claude/agents/      4 wrappers      .opencode/agents/    4 wrappers
 ├── skills/              oracle · run_experiment · track · compare
-│                        data_audit · env_capture · contract_sync
-│                        (all --help clean)
+│                        data_audit · env_capture · contract_sync · serve
+│                        (all --help clean; serve = read-only dashboard backend)
 ├── SELF/
 │   ├── ENV.template.md
 │   ├── blocks/          gates · evidence-bundle · loop · audit-verdicts

@@ -38,7 +38,7 @@ the execution protocol. The harness never launches or schedules anything.
 Status: running | blocked | done | stopped
 Iteration: <n>
 Compute used: <unit-hours or runs count>
-| Run | State | Config | Metrics | Evidence | Updated |
+| Run | State | Note | Updated |
 ## Gates
 | Gate | Status | Evidence | Updated |
 ## Events
@@ -67,7 +67,7 @@ Compute used: <unit-hours or runs count>
     CONFIGURE
   - `escalate` — contradictory/invalid results (e.g., UNVERIFIED run
     supporting a claim, auditor BLOCK) → human decision required
-  - `stop` — budget exhausted or criteria unreachable → `finish --outcome=stopped`
+  - `stop` — budget exhausted or criteria unreachable → `finish --outcome=stop`
 
 ## Actions
 
