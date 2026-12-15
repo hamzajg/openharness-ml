@@ -172,8 +172,8 @@ claim honest.
 - **P2.1** — contract + checked artifact (`evaluation-contract.md`,
   `EVALUATION.md` template, oracle `evaluation.json` requirement, gate
   `G6`). Shipped.
-- **P2.2** — uncertainty & significance (`evaluate.py` CI, effect size,
-  Holm correction). Pending.
+- **P2.2** — uncertainty & significance (`evaluate.py` CI, Cohen's d, Welch
+  test with Holm–Bonferroni correction). Shipped.
 - **P2.3** — slices, robustness, calibration. Pending.
 - **P2.4** — error analysis + wiring (`--check`, `/eval`, analyst, auditor).
   Pending.
