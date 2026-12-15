@@ -63,3 +63,13 @@
 - Blocking: yes
 - Check: file:experiments/<<experiment-name>>/evaluation.json
 - Why: RECORD requires a checked evaluation record (intervals, corrected significance, slices) — not prose alone (evaluation-contract.md)
+
+## G7 — Selection & confirmation recorded
+
+- Before: decide
+- Type: artifact
+- Owner: experiment-analyst
+- Resolver: agent
+- Blocking: yes
+- Check: file:experiments/<<experiment-name>>/selection.json
+- Why: a candidate chosen as the best of K must record K, correct for it, and be confirmed on fresh data — no best-of-K artefact (selection-contract.md)

@@ -21,6 +21,7 @@ import data_audit      # noqa: E402
 import env_capture     # noqa: E402
 import dataset         # noqa: E402
 import evaluate        # noqa: E402
+import selection       # noqa: E402
 
 
 def write(path, text):
@@ -306,6 +307,132 @@ class TestEvaluationContract(unittest.TestCase):
             self.assertFalse(oracle.evaluation_ready(str(expd))[0])
             write(expd / "evaluation.json", json.dumps(self._valid_eval()))
             self.assertTrue(oracle.evaluation_ready(str(expd))[0])
+
+
+class TestSelectionContract(unittest.TestCase):
+    """selection.py + oracle: a search must be recorded before DECIDE advances (ADR 0003)."""
+
+    def _ctx(self, expd):
+        return (str(Path(expd).parent.parent), str(expd), Path(expd).name)
+
+    def _exp(self, td):
+        expd = make_exp(td)
+        write(expd / "EXP.md", "# EXP — exp1\n## Hypothesis\nx\n"
+              "## Compute budget\n- Budget: 10 runs\n"
+              "## Search plan\n- Planned trials: 2\n- Selection metric: accuracy\n"
+              "- Select split: val\n- Report split: test\n")
+        return expd
+
+    def _record(self, expd, rid, value=0.8):
+        rd = expd / "runs" / rid
+        rd.mkdir(parents=True, exist_ok=True)
+        write(rd / "metrics.json", json.dumps({"accuracy": value}))
+        args = argparse.Namespace(run=rid, source="tune", iteration=0, metric="accuracy")
+        return selection.cmd_record(args, self._ctx(expd))
+
+    def _finalize(self, expd, selected):
+        args = argparse.Namespace(selected=selected, metric="accuracy",
+                                  select_split=None, report_split=None)
+        return selection.cmd_finalize(args, self._ctx(expd))
+
+    def test_record_finalize_check_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self.assertEqual(self._record(expd, "r1", 0.7), 0)
+            self.assertEqual(self._record(expd, "r2", 0.9), 0)
+            ledger = json.loads((expd / "trials.json").read_text())
+            self.assertEqual(len(ledger["trials"]), 2)
+            self.assertEqual(ledger["planned"], 2)
+            self.assertEqual(ledger["trials"][1]["value"], 0.9)
+            self.assertEqual(self._finalize(expd, "r2"), 0)
+            sel = json.loads((expd / "selection.json").read_text())
+            self.assertEqual(sel["trials"], 2)
+            self.assertEqual(sel["selected"], "r2")
+            self.assertEqual(sel["select_split"], "val")
+            self.assertEqual(selection.validate_selection(str(expd)), [])
+
+    def test_record_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r1")
+            ledger = json.loads((expd / "trials.json").read_text())
+            self.assertEqual(len(ledger["trials"]), 1)
+
+    def test_check_flags_missing_selection_after_search(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r2")
+            problems = selection.validate_selection(str(expd))
+            self.assertTrue(any("selection.json missing" in p for p in problems))
+
+    def test_finalize_rejects_non_trial_selected(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self.assertEqual(self._finalize(expd, "r9"), 2)
+
+    def test_selection_disagreeing_with_ledger_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r2")
+            self._finalize(expd, "r2")
+            sel = json.loads((expd / "selection.json").read_text())
+            sel["trial_ids"] = ["r1"]
+            sel["trials"] = 1
+            write(expd / "selection.json", json.dumps(sel))
+            problems = selection.validate_selection(str(expd))
+            self.assertTrue(any("disagree with the ledger" in p for p in problems))
+
+    def test_oracle_selection_not_applicable_without_search(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            ok, why = oracle.selection_ready(str(expd))
+            self.assertTrue(ok, why)
+
+    def test_oracle_advance_requires_selection_when_searched(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r2")
+            ok, why = oracle.selection_ready(str(expd))
+            self.assertFalse(ok)
+            self.assertIn("selection.json", why)
+            args = argparse.Namespace(outcome="advance", note="x")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = oracle.cmd_decide(args, self._ctx(expd))
+            self.assertEqual(rc, 2)
+            self.assertIn("selection.json", err.getvalue())
+
+    def test_finish_advance_requires_selection(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "EVALUATION.md", "# E\nrun-1\n")
+            write(expd / "AUDIT.md", "## Findings\n- ok\nAUDIT: PASS\n")
+            write(expd / "evaluation.json", json.dumps({
+                "schema": oracle.EVAL_SCHEMA, "experiment": "exp1",
+                "baseline": ["b1"], "candidates": ["run-1"],
+                "comparisons": [{"metric": "accuracy", "verdict": "improved"}]}))
+            write(expd / "trials.json", json.dumps({
+                "schema": "openharness.trials/1", "experiment": "exp1",
+                "trials": [{"run_id": "r1"}, {"run_id": "r2"}]}))
+            st = oracle.load_state(str(expd))
+            st["decision"] = {"outcome": "advance"}
+            st["runs"] = [{"run_id": "run-1", "state": "COMPLETE"}]
+            oracle.save_state(str(expd), st)
+            args = argparse.Namespace(outcome="advance")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = oracle.cmd_finish(args, self._ctx(expd))
+            self.assertEqual(rc, 2)
+            self.assertIn("selection.json", err.getvalue())
 
 
 class TestEvaluate(unittest.TestCase):

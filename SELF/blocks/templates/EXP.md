@@ -37,6 +37,18 @@ baseline — never against an unrecorded number.*
   latency ≤ baseline, fairness gap ≤ 0.02 — or "none">>
 - `nondeterminism_tolerance`: <<default: exact; justify any nonzero value>>
 
+## Search plan
+
+*Pre-registration (selection-contract.md). Declare the search BEFORE running:
+a candidate chosen as the best of K is corrected for K and must be confirmed
+on fresh data. "none" = a single pre-registered run, no search.*
+
+- Planned trials: <<e.g. 20 — the number of configs to be scored; "none" for a single run>>
+- Search space: <<which hyperparameters and ranges, e.g. lr ∈ {1e-4,3e-4,1e-3} × epochs ∈ {2,3,5}>>
+- Selection metric: <<the metric trials are ranked by, e.g. val f1_macro>>
+- Select split: <<val — where trials are scored; never test>>
+- Report split: <<test — the held-out split the claim is made on>>
+
 ## Compute budget
 
 *Required. The oracle hard-stops TRAIN when this is exhausted. Be honest —

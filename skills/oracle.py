@@ -38,6 +38,10 @@ MAX_EVENTS = 200
 # the numbers are filled by skills/evaluate.py).
 EVAL_SCHEMA = "openharness.evaluation/1"
 EVAL_VERDICTS = {"improved", "regressed", "within-noise", "incomparable", "undetermined"}
+# selection artifacts (normative home: SELF/blocks/selection-contract.md;
+# the ledger/record are written by skills/selection.py).
+TRIALS_SCHEMA = "openharness.trials/1"
+SELECTION_SCHEMA = "openharness.selection/1"
 
 
 # ---------- parsing helpers ----------
@@ -253,6 +257,57 @@ def evaluation_ready(expd):
         if c.get("verdict") not in EVAL_VERDICTS:
             return False, f"comparison verdict must be one of {sorted(EVAL_VERDICTS)}"
     return True, "evaluation.json present and valid"
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def selection_ready(expd):
+    """True when the search is recorded, or not applicable (K <= 1).
+
+    K is the trial count from the append-only ledger (`trials.json`). When a
+    search happened (K > 1) a valid `selection.json` is required; a
+    missing/stub record is a violation (selection-contract.md). Validates the
+    envelope only — the correction and confirmation are filled by
+    skills/selection.py.
+    """
+    ledger = read_json(os.path.join(expd, "trials.json"))
+    trial_ids = []
+    if isinstance(ledger, dict) and isinstance(ledger.get("trials"), list):
+        trial_ids = [t.get("run_id") for t in ledger["trials"] if isinstance(t, dict)]
+    k = len(trial_ids)
+    path = os.path.join(expd, "selection.json")
+    sel = read_json(path)
+    if sel is None:
+        if os.path.isfile(path):
+            return False, "selection.json does not parse"
+        if k > 1:
+            return False, (f"selection.json missing while K={k} trials are "
+                           "recorded — a search requires a selection record")
+        return True, "selection not applicable (no search recorded)"
+    if not isinstance(sel, dict):
+        return False, "selection.json is not a JSON object"
+    if sel.get("schema") != SELECTION_SCHEMA:
+        return False, f"selection.json schema must be {SELECTION_SCHEMA}"
+    if not isinstance(sel.get("experiment"), str) or not sel["experiment"]:
+        return False, "selection.json needs an experiment name"
+    if not (isinstance(sel.get("selected"), str) and sel["selected"]):
+        return False, "selection.json needs a selected run-id"
+    tids = sel.get("trial_ids")
+    if not isinstance(tids, list) or not all(isinstance(x, str) and x for x in tids):
+        return False, "selection.json trial_ids must be a list of run-ids"
+    if sel.get("trials") != len(tids):
+        return False, "selection.json trials must equal len(trial_ids)"
+    if sel.get("selected") not in tids:
+        return False, "selection.json selected run-id is not in trial_ids"
+    if k and tids and sorted(tids) != sorted(x for x in trial_ids if x):
+        return False, "selection.json trial_ids disagree with the ledger"
+    return True, "selection present and valid"
 
 
 def gate_blockers(state, gates, upto_state):
@@ -552,6 +607,12 @@ def cmd_decide(args, ctx):
     if not args.note:
         print("error: --note required", file=sys.stderr)
         return 2
+    if args.outcome == "advance":
+        ok, why = selection_ready(expd)
+        if not ok:
+            print(f"error: advance requires a valid selection.json ({why}) "
+                  "— selection-contract.md", file=sys.stderr)
+            return 2
     state["decision"] = {"outcome": args.outcome, "note": args.note, "updated": utcnow()}
     event(state, f"decide: {args.outcome} — {args.note}")
     save_state(expd, state)
@@ -639,6 +700,10 @@ def cmd_finish(args, ctx):
         if not ok:
             problems.append(f"advance requires a valid evaluation.json ({why}) "
                             "— evaluation-contract.md")
+        ok, why = selection_ready(expd)
+        if not ok:
+            problems.append(f"advance requires a valid selection.json ({why}) "
+                            "— selection-contract.md")
     if problems:
         for p in problems:
             print(f"cannot finish: {p}", file=sys.stderr)
