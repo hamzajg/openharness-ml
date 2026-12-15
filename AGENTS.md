@@ -12,8 +12,9 @@ deterministic stdlib-only Python; agents/commands orchestrate.
   Auditor never trains or modifies runs/code; write-restricted to AUDIT.md.
 - `skills/` — `oracle.py` (state machine), `run_experiment.py`,
   `dataset.py` (freeze + split), `track.py`, `compare.py`,
-  `data_audit.py`, `env_capture.py`, `contract_sync.py` (vendored-contract
-  drift check vs upstream).
+  `data_audit.py`, `env_capture.py`, `selection.py` (trial ledger +
+  selection record), `contract_sync.py` (vendored-contract drift check
+  vs upstream).
 - `SELF/` — contracts. `blocks/gates|evidence-bundle|loop|audit-verdicts.md`
   are vendored from openharness — do not diverge; sync status in
   CONTRACTS.md.

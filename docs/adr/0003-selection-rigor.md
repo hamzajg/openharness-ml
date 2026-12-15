@@ -7,7 +7,7 @@ Status: proposed · 2026-12-15 · relates to
 `SELF/blocks/templates/EXP.md`, `SELF/blocks/templates/GATES.md`,
 `commands/tune.md`, `commands/exp-loop.md`,
 `agents/experiment-analyst.md`, `agents/auditor.md`,
-`skills/select.py`, `skills/evaluate.py`, `skills/oracle.py`,
+`skills/selection.py`, `skills/evaluate.py`, `skills/oracle.py`,
 `skills/track.py`
 
 ## Context
@@ -71,7 +71,7 @@ comparisons) converges on four rules.
 ## Decision
 
 Add a first-class **selection contract**: an append-only trial ledger and a
-checked `selection.json`; a new skill `skills/select.py` that counts trials,
+checked `selection.json`; a new skill `skills/selection.py` that counts trials,
 applies the selection correction, and records the confirmation; a new gate
 `G7`; and an oracle that refuses DECIDE→advance on a *selected* candidate
 that has not been confirmed. Stdlib only, deterministic, no network — the
@@ -84,25 +84,25 @@ Mirror the `metrics.json` (per run) / `evaluation.json` (judged) split:
 - **`experiments/<name>/trials.json`** (schema `openharness.trials/1`) — the
   *append-only* ledger. Every config scored while searching is a trial:
   `{trial_id, run_id, source: tune|loop, iteration, config, metric, value}`.
-  `select.py --record` appends; nothing rewrites history.
+  `selection.py --record` appends; nothing rewrites history.
 - **`experiments/<name>/selection.json`** (schema `openharness.selection/1`)
   — the *checked* record: which trial won, K (the number of trials), the
   selection/report splits, the correction applied, the adjusted p, and the
-  confirmation run-ids. Written once by `select.py --finalize`.
+  confirmation run-ids. Written once by `selection.py --finalize`.
 
 The ledger is the source; the record cites it. A record whose `trials` count
 disagrees with the ledger's length is invalid.
 
-### 2. `skills/select.py` — the selection engine
+### 2. `skills/selection.py` — the selection engine
 
 ```
-select.py --exp <name> --record --run <run-id> [--source tune|loop]
+selection.py --exp <name> --record --run <run-id> [--source tune|loop]
           [--iteration N] [--metric <key>] [--repo-root .]
-select.py --exp <name> --finalize --selected <run-id> --baseline <run-id>
+selection.py --exp <name> --finalize --selected <run-id> --baseline <run-id>
           --confirmation <run-id[,run-id…>] [--metric <key>]
           [--select-split val] [--report-split test]
           [--correction sidak|bonferroni] [--repo-root .]
-select.py --exp <name> --check
+selection.py --exp <name> --check
 ```
 
 - `--record` appends a trial (idempotent per run-id) and reads the
@@ -147,7 +147,7 @@ for with fresh data.
 ### 5. Pre-registration in `EXP.md`
 
 EXP.md gains a `## Search plan` section: the search space (which
-hyperparameters, which ranges) and the planned trial count. `select.py`
+hyperparameters, which ranges) and the planned trial count. `selection.py`
 reads it; a trial count exceeding the plan, or trials carrying configs
 outside the declared space, are surfaced as a forking-path warning and are
 CONCERNS for the auditor. Pre-registration is stated, and its violation is
@@ -187,11 +187,11 @@ adjusted p does not survive `alpha`, is demoted to `within-noise` /
 
 ### 8. `/tune`, `/exp-loop`, analyst, auditor
 
-- **`/tune`** records each point as a trial (`select.py --record`) and writes
+- **`/tune`** records each point as a trial (`selection.py --record`) and writes
   the search plan; the best config it returns is a *selected* candidate and
   is explicitly labelled one.
 - **`/exp-loop`** treats every `iterate` as an additional trial; DECIDE
-  `advance` runs `select.py --check` first.
+  `advance` runs `selection.py --check` first.
 - **`experiment-analyst`** reads `selection.json` and never reports a
   selected run's selection-split metric as a fresh estimate.
 - **`auditor`** gains a "Selection check": K is recorded and reconciled with
@@ -203,7 +203,7 @@ adjusted p does not survive `alpha`, is demoted to `within-noise` /
 
 - **Enrich `evaluate.py` to also know K.** Rejected: `evaluate.py` judges one
   candidate against one baseline; loading the whole search history into it
-  blurs the "evaluate a candidate" contract. A separate `select.py` keeps
+  blurs the "evaluate a candidate" contract. A separate `selection.py` keeps
   search bookkeeping out of the rigor engine, exactly as `compare.py` was
   kept out of `evaluate.py`.
 - **Correct only with Bonferroni; skip confirmation.** Rejected: a correction
@@ -228,7 +228,7 @@ adjusted p does not survive `alpha`, is demoted to `within-noise` /
 
 ## Consequences
 
-- `openharness-ml` gains one skill (`select.py`), two artifacts
+- `openharness-ml` gains one skill (`selection.py`), two artifacts
   (`trials.json`, `selection.json`), one contract
   (`selection-contract.md`), one gate (`G7`), an `EXP.md` section
   (`## Search plan`), an `evaluation.json` field (`selection`), and
@@ -240,18 +240,18 @@ adjusted p does not survive `alpha`, is demoted to `within-noise` /
 - Multi-trial sweeps will need a confirmation run they did not need before —
   the intended cost, and the point. Single pre-registered runs are unchanged.
 - Cost is bounded: stdlib-only, deterministic, no network, no new runtime
-  module. `select.py` and the oracle guard are the bulk of it.
+  module. `selection.py` and the oracle guard are the bulk of it.
 
 ## Phases
 
 1. **P3.1 — contract + trial ledger + selection record.** `selection-
    contract.md`, the `openharness.trials/1` and `openharness.selection/1`
    schemas, the `## Search plan` section in `EXP.md`, gate `G7`, and
-   `select.py --record` / `--check`; oracle `selection_ready` plus the
+   `selection.py --record` / `--check`; oracle `selection_ready` plus the
    DECIDE→advance / finish requirement when `trials > 1`. Tests: missing /
    stub `selection.json` blocks advance; K is counted from the ledger; a
    record disagreeing with the ledger is rejected.
-2. **P3.2 — selection correction.** `select.py --finalize` writes
+2. **P3.2 — selection correction.** `selection.py --finalize` writes
    `selection.json` with `p_selection`, `p_selection_adjusted`, and the
    correction method. Tests: K = 1 → no correction (`not_applicable`);
    Šidák/Bonferroni match the closed form; the adjusted p rises with K.
@@ -262,7 +262,7 @@ adjusted p does not survive `alpha`, is demoted to `within-noise` /
    confirmation; confirmation reusing a trial rejected; confirmed →
    `improved` stands.
 4. **P3.4 — wiring.** `/tune` records trials and the plan; `/exp-loop`
-   counts `iterate` as a trial and runs `select.py --check` before
+   counts `iterate` as a trial and runs `selection.py --check` before
    `advance`; `experiment-analyst` and `auditor` consume `selection.json`;
    `evaluate.py --check` also validates selection consistency. Tests: tune
    plan recorded and reconciled; `--check` flags an uncited trial.
