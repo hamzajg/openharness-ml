@@ -57,6 +57,7 @@ deliberately, update the vendored file AND the markers in
 | Reproducibility | `SELF/blocks/reproducibility-contract.md` | owned — every run re-executable from config+provenance; no provenance → UNVERIFIED |
 | Artifacts | `SELF/blocks/artifact-contract.md` | owned — git vs `artifacts/` split, content addressing, retention |
 | Data | `SELF/blocks/data-contract.md` | owned — datasets frozen + content-hashed; split manifest + split hash; leakage checks; unhashed/unpartitioned data → UNVERIFIED |
+| Evaluation | `SELF/blocks/evaluation-contract.md` | owned — `evaluation.json` (CI, corrected significance, slices, calibration); `EVALUATION.md` is a checked narrative; missing/stub record → RECORD blocked |
 
 ## Enforcement map
 
@@ -69,3 +70,4 @@ deliberately, update the vendored file AND the markers in
 | Reproducibility | `skills/env_capture.py` + `run_experiment.py` (UNVERIFIED marking; split-aware data clause) | `auditor` agent |
 | Artifacts | `run_experiment.py` manifest registration; size limits documented | `auditor` agent (hash re-verify, missing-artifact flags) |
 | Data | `skills/dataset.py` (freeze, split) + `skills/data_audit.py` (typed schema, near-dup, PII, integrity) | `auditor` agent (`data_audit.py --dataset` re-hash + split-guarantee recheck) |
+| Evaluation | `skills/oracle.py` (EVALUATE→RECORD requires a valid `evaluation.json`) + `skills/evaluate.py` (writes the record) | `auditor` agent (JSON vs runs; split; within-noise demotion) |

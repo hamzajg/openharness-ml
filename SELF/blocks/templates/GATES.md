@@ -53,3 +53,13 @@
 - Blocking: yes
 - Check: section:experiments/<<experiment-name>>/EXP.md#Compute budget
 - Why: the oracle refuses TRAIN without a budget line
+
+## G6 — Evaluation protocol satisfied
+
+- Before: record
+- Type: artifact
+- Owner: experiment-analyst
+- Resolver: agent
+- Blocking: yes
+- Check: file:experiments/<<experiment-name>>/evaluation.json
+- Why: RECORD requires a checked evaluation record (intervals, corrected significance, slices) — not prose alone (evaluation-contract.md)
