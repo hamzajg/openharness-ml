@@ -166,8 +166,8 @@ permanent; leak checks make the comparison honest.
 
 ## Implementation status
 
-- **P1.1** — `dataset.py freeze` + `CONTRACT.json` (this commit).
-- **P1.2** — `dataset.py split` + `split.json`.
+- **P1.1** — `dataset.py freeze` + `CONTRACT.json`. Shipped.
+- **P1.2** — `dataset.py split` + `split.json`. Shipped.
 - **P1.3** — `data_audit.py` hardening (typed schema, near-dup, PII,
-  integrity re-hash).
-- **P1.4** — provenance/`compare.py` wiring.
+  integrity re-hash). Pending.
+- **P1.4** — provenance/`compare.py` wiring. Pending.
