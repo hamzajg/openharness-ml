@@ -20,6 +20,7 @@ import compare         # noqa: E402
 import data_audit      # noqa: E402
 import env_capture     # noqa: E402
 import dataset         # noqa: E402
+import evaluate        # noqa: E402
 
 
 def write(path, text):
@@ -288,6 +289,98 @@ class TestEvaluationContract(unittest.TestCase):
             self.assertFalse(oracle.evaluation_ready(str(expd))[0])
             write(expd / "evaluation.json", json.dumps(self._valid_eval()))
             self.assertTrue(oracle.evaluation_ready(str(expd))[0])
+
+
+class TestEvaluate(unittest.TestCase):
+    """evaluate.py: CI, effect size, Holm-corrected significance (ADR 0002)."""
+
+    def _run(self, root, rid, metrics, ref=None):
+        rd = Path(root) / "experiments" / "exp1" / "runs" / rid
+        rd.mkdir(parents=True, exist_ok=True)
+        write(rd / "metrics.json", json.dumps(metrics))
+        prov = {"data": {"dataset_refs": [ref] if ref else []}}
+        write(rd / "provenance.json", json.dumps(prov))
+        return rd
+
+    def _args(self, root, baseline, candidate, metric=None):
+        return argparse.Namespace(
+            exp="exp1", repo_root=str(root), export=None, baseline=baseline,
+            candidate=candidate, metric=metric, split="test", alpha=0.05)
+
+    def test_t_crit_known_values(self):
+        self.assertAlmostEqual(evaluate.t_crit(1, 0.05), 12.706, places=2)
+        self.assertAlmostEqual(evaluate.t_crit(10, 0.05), 2.228, places=2)
+
+    def test_group_stats_single_run_has_no_interval(self):
+        self.assertIsNone(evaluate.group_stats([0.5], 0.05)["ci"])
+        s = evaluate.group_stats([0.4, 0.5, 0.6], 0.05)
+        self.assertAlmostEqual(s["mean"], 0.5)
+        self.assertLess(s["ci"][0], 0.5)
+        self.assertGreater(s["ci"][1], 0.5)
+
+    def test_holm_monotone_and_bounded(self):
+        adj = evaluate.holm([0.001, 0.02, 0.04])
+        self.assertTrue(all(0.0 <= a <= 1.0 for a in adj))
+        self.assertTrue(adj[0] <= adj[1] <= adj[2])
+
+    def test_build_flags_improved(self):
+        with tempfile.TemporaryDirectory() as td:
+            for i, v in enumerate((0.80, 0.81, 0.79)):
+                self._run(td, f"b{i}", {"accuracy": v})
+            for i, v in enumerate((0.90, 0.91, 0.89)):
+                self._run(td, f"c{i}", {"accuracy": v})
+            doc = evaluate.build(self._args(td, "b0,b1,b2", "c0,c1,c2"))
+            c = doc["comparisons"][0]
+            self.assertEqual(c["verdict"], "improved")
+            self.assertTrue(c["significant"])
+            self.assertGreater(c["effect_size"], 1.0)
+            self.assertIsNotNone(c["baseline"]["ci"])
+
+    def test_build_single_run_is_undetermined(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._run(td, "b0", {"accuracy": 0.80})
+            self._run(td, "c0", {"accuracy": 0.90})
+            doc = evaluate.build(self._args(td, "b0", "c0"))
+            c = doc["comparisons"][0]
+            self.assertEqual(c["verdict"], "undetermined")
+            self.assertIsNone(c["baseline"]["ci"])
+            self.assertIsNone(c["p_value"])
+
+    def test_build_within_noise(self):
+        with tempfile.TemporaryDirectory() as td:
+            for i, v in enumerate((0.80, 0.81, 0.79)):
+                self._run(td, f"b{i}", {"accuracy": v})
+            for i, v in enumerate((0.801, 0.811, 0.789)):
+                self._run(td, f"c{i}", {"accuracy": v})
+            doc = evaluate.build(self._args(td, "b0,b1,b2", "c0,c1,c2"))
+            self.assertEqual(doc["comparisons"][0]["verdict"], "within-noise")
+
+    def test_build_incomparable_on_split_mismatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            r1 = {"sha256": "same", "split_sha256": "s1"}
+            r2 = {"sha256": "same", "split_sha256": "s2"}
+            for i in range(2):
+                self._run(td, f"b{i}", {"accuracy": 0.8 + i * 0.01}, ref=r1)
+            for i in range(2):
+                self._run(td, f"c{i}", {"accuracy": 0.9 + i * 0.01}, ref=r2)
+            doc = evaluate.build(self._args(td, "b0,b1", "c0,c1"))
+            self.assertEqual(doc["comparisons"][0]["verdict"], "incomparable")
+
+    def test_written_json_satisfies_oracle(self):
+        with tempfile.TemporaryDirectory() as td:
+            for i, v in enumerate((0.80, 0.81, 0.79)):
+                self._run(td, f"b{i}", {"accuracy": v})
+            for i, v in enumerate((0.90, 0.91, 0.89)):
+                self._run(td, f"c{i}", {"accuracy": v})
+            doc = evaluate.build(self._args(td, "b0,b1,b2", "c0,c1,c2"))
+            out = Path(td) / "experiments" / "exp1" / "evaluation.json"
+            evaluate.write_json(str(out), doc)
+            self.assertTrue(oracle.evaluation_ready(str(out.parent))[0])
+
+    def test_cli_help_exits_zero(self):
+        rc = subprocess.run([sys.executable, str(SKILLS / "evaluate.py"), "--help"],
+                            capture_output=True)
+        self.assertEqual(rc.returncode, 0)
 
 
 class TestRunExperiment(unittest.TestCase):
