@@ -56,9 +56,18 @@ is absent from it.
     {"metric": "accuracy", "comparator": ">=", "threshold": 0.85,
      "split": "test", "observed": 0.85, "verdict": "met"}
   ],
-  "slices": [ … ],                               // or {"not_applicable": "<reason>"}
-  "robustness": {"worst_slice": "…", "max_slice_gap": 0.02},
-  "calibration": {"ece": 0.04, "brier": 0.11, "bins": [ … ]},
+  "slices": [                                    // or {"not_applicable": "<reason>"}
+    {"field": "group", "value": "A", "metric": "accuracy",
+     "baseline": {"mean": 0.90, "n": 1}, "candidate": {"mean": 0.70, "n": 1},
+     "delta": -0.20, "verdict": "regressed"}
+  ],
+  "robustness": {"worst_slice": "A", "max_slice_gap": 0.20,
+                 "tolerance": 0.0, "regressed_slices": ["A"],
+                 "verdict": "slice-regression"},   // or {"not_applicable": "…"}
+  "calibration": {"ece": 0.04, "brier": 0.11, "n": 200,
+                  "bins": [{"bin": [0.0, 0.1], "count": 20,
+                            "confidence": 0.05, "accuracy": 0.1}]},
+                                                 // or {"not_applicable": "…"}
   "error_analysis": { … }
 }
 ```
@@ -114,7 +123,9 @@ is never the basis of an `improved` verdict.
 
 When slices are declared, each metric is reported per slice; a slice
 regression beyond tolerance fails the evaluation even if the aggregate
-improved (`commands/eval.md` non-inferiority rule).
+improved (`commands/eval.md` non-inferiority rule). `evaluate.py` records
+the per-slice deltas and flags them in `robustness.regressed_slices`
+(`--slice-tolerance`, default 0).
 
 ### 4. Calibrate probabilistic models
 
@@ -130,9 +141,14 @@ transition requires a valid, non-stub `evaluation.json`.
 ### 6. Predictions artifact is optional but explicit
 
 Slices, calibration, and error analysis require a per-sample predictions
-artifact (`kind: predictions` in a run's `manifest.json`). When absent,
-those sections are `not_applicable` with a reason and `EVALUATION.md` says
-so explicitly.
+artifact (`kind: predictions` in a run's `manifest.json`, stored under
+`artifacts/predictions/<run-id>/`; `artifact-contract.md`). One record per
+held-out sample: `{key, y_true, y_pred, prob…}` plus any slice column
+(e.g. `group`). When absent, those sections are `not_applicable` with a
+reason and `EVALUATION.md` says so explicitly. `evaluate.py` derives a
+per-sample metric value from `metrics{}` > a metric-named field > the
+`y_true`/`y_pred` pair (accuracy/correctness), and binary ECE/Brier from
+`prob` or `probs[1]` with `y_true ∈ {0,1}`.
 
 ## Violations
 
@@ -174,6 +190,9 @@ claim honest.
   `G6`). Shipped.
 - **P2.2** — uncertainty & significance (`evaluate.py` CI, Cohen's d, Welch
   test with Holm–Bonferroni correction). Shipped.
-- **P2.3** — slices, robustness, calibration. Pending.
+- **P2.3** — slices, robustness, calibration (`evaluate.py --slices`
+  per-slice deltas, `robustness` worst slice + max gap + `regressed_slices`
+  flag, binary ECE/Brier/reliability when a predictions artifact carries
+  probabilities, `not_applicable` + reason otherwise). Shipped.
 - **P2.4** — error analysis + wiring (`--check`, `/eval`, analyst, auditor).
   Pending.
