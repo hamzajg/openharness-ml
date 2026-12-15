@@ -68,4 +68,4 @@ deliberately, update the vendored file AND the markers in
 | Audit verdicts | `auditor` agent (writes AUDIT.md only) | `oracle.py finish` checks verdict/override |
 | Reproducibility | `skills/env_capture.py` + `run_experiment.py` (UNVERIFIED marking) | `auditor` agent |
 | Artifacts | `run_experiment.py` manifest registration; size limits documented | `auditor` agent (hash re-verify, missing-artifact flags) |
-| Data | `skills/dataset.py` (freeze; split in P1.2) | `auditor` agent (`data_audit.py` content-hash re-verify) |
+| Data | `skills/dataset.py` (freeze, split) + `skills/data_audit.py` (typed schema, near-dup, PII, integrity) | `auditor` agent (`data_audit.py --dataset` re-hash + split-guarantee recheck) |

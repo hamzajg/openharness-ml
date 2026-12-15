@@ -559,5 +559,107 @@ class TestDatasetSplit(unittest.TestCase):
             self.assertEqual(self._split(td, sha, strategy="stratified", seed=1), 2)
 
 
+class TestDataAudit(unittest.TestCase):
+    """data_audit hardening: typed schema, near-dup, PII, integrity (P1.3)."""
+
+    def _audit(self, *argv):
+        return subprocess.run(
+            [sys.executable, str(SKILLS / "data_audit.py"), *argv],
+            capture_output=True, text=True)
+
+    def test_typed_schema_type_range_null_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            cases = [
+                ("age\n30\nnotint\n",
+                 {"columns": {"age": {"type": "int"}}}, "not type int"),
+                ("age\n30\n200\n",
+                 {"columns": {"age": {"type": "int", "max": 120}}}, "out of range"),
+                ("age,name\n30,a\n,b\n",
+                 {"columns": {"age": {"type": "int", "max_null_rate": 0.25},
+                              "name": {"type": "str"}}}, "null rate"),
+            ]
+            for i, (text, schema, needle) in enumerate(cases):
+                d = write(Path(td) / f"d{i}.csv", text)
+                s = write(Path(td) / f"s{i}.json", json.dumps(schema))
+                rc = self._audit("--data", str(d), "--schema", str(s))
+                self.assertEqual(rc.returncode, 1, text)
+                self.assertIn(needle, rc.stdout)
+
+    def test_legacy_schema_string_still_accepted(self):
+        with tempfile.TemporaryDirectory() as td:
+            schema = write(Path(td) / "s.json",
+                           json.dumps({"columns": {"age": "int"}}))
+            d = write(Path(td) / "d.csv", "age\n30\n40\n")
+            rc = self._audit("--data", str(d), "--schema", str(schema))
+            self.assertEqual(rc.returncode, 0, rc.stdout)
+
+    def test_near_dup_within_warns(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = write(Path(td) / "d.csv",
+                      "text\nthe quick brown fox jumps over the lazy dog\n"
+                      "the quick brown fox jumps over the lazy dog!\n")
+            rc = self._audit("--data", str(d))
+            self.assertEqual(rc.returncode, 0)  # warning only
+            self.assertIn("within the file", rc.stdout)
+
+    def test_near_dup_across_boundary_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            train = write(Path(td) / "train.csv",
+                          "text\nthe quick brown fox jumps over the lazy dog\n")
+            test = write(Path(td) / "test.csv",
+                         "text\nthe quick brown fox jumps over the lazy dog!\n")
+            rc = self._audit("--data", str(test), "--reference", str(train))
+            self.assertEqual(rc.returncode, 1)
+            self.assertIn("across the boundary", rc.stdout)
+
+    def test_pii_warns_then_blocks_when_declared(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = write(Path(td) / "d.csv", "contact\na@b.com\nc@d.org\n")
+            rc = self._audit("--data", str(d))
+            self.assertEqual(rc.returncode, 0)
+            self.assertIn("PII detected", rc.stdout)
+            rc = self._audit("--data", str(d), "--pii")
+            self.assertEqual(rc.returncode, 1)
+            self.assertIn("pii", rc.stdout)
+
+    def _freeze(self, root, text):
+        src = write(Path(root) / "src.csv", text)
+        dataset.freeze(argparse.Namespace(source=str(src), name="d1", schema=None,
+                                          report=None, pii=False, repo_root=str(root)))
+        return list((Path(root) / "artifacts" / "datasets").iterdir())[0].name
+
+    def test_frozen_integrity_tamper_blocks(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = self._freeze(td, "a,b\n1,2\n3,4\n")
+            self.assertEqual(self._audit("--dataset", sha, "--repo-root", td).returncode, 0)
+            write(Path(td) / "artifacts" / "datasets" / sha / "data" / "src.csv",
+                  "a,b\n9,9\n8,8\n")
+            rc = self._audit("--dataset", sha, "--repo-root", td)
+            self.assertEqual(rc.returncode, 1)
+            self.assertIn("integrity", rc.stdout)
+
+    def test_split_guarantee_recheck_catches_hand_edit(self):
+        # A split manifest edited to break group exclusivity is caught even
+        # when its own hash is recomputed to stay self-consistent.
+        with tempfile.TemporaryDirectory() as td:
+            text = "text,label,subject\n"
+            for i in range(20):
+                text += f"row{i},{'pos' if i % 2 == 0 else 'neg'},s{i % 10}\n"
+            sha = self._freeze(td, text)
+            dataset.split(argparse.Namespace(
+                dataset=sha, strategy="group", label_col=None, group_col="subject",
+                time_col=None, seed=1, ratios="0.8/0.1/0.1", repo_root=str(td)))
+            self.assertEqual(self._audit("--dataset", sha, "--repo-root", td).returncode, 0)
+            sp = Path(td) / "artifacts" / "datasets" / sha / "split.json"
+            m = json.loads(sp.read_text())
+            m["members"]["test"].append(m["members"]["train"].pop())
+            m["counts"] = {s: len(m["members"][s]) for s in ("train", "val", "test")}
+            m["split_sha256"] = dataset.split_hash(m["members"])
+            sp.write_text(json.dumps(m))
+            rc = self._audit("--dataset", sha, "--repo-root", td)
+            self.assertEqual(rc.returncode, 1)
+            self.assertIn("group leakage", rc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
