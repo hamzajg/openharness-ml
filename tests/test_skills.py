@@ -459,5 +459,105 @@ class TestDatasetFreeze(unittest.TestCase):
         self.assertEqual(rc.returncode, 0)
 
 
+class TestDatasetSplit(unittest.TestCase):
+    @staticmethod
+    def _data(n=40):
+        lines = ["text,label,subject,ts"]
+        for i in range(n):
+            lines.append(f"row{i},{'pos' if i % 2 == 0 else 'neg'},s{i % 10},{1000 + i}")
+        return "\n".join(lines) + "\n"
+
+    def _freeze(self, root, text, name="d1"):
+        src = write(Path(root) / "src.csv", text)
+        args = argparse.Namespace(source=str(src), name=name, schema=None,
+                                  report=None, pii=False, repo_root=str(root))
+        self.assertEqual(dataset.freeze(args), 0)
+        return list((Path(root) / "artifacts" / "datasets").iterdir())[0].name
+
+    def _split(self, root, sha, **kw):
+        args = argparse.Namespace(
+            dataset=sha, strategy=kw.get("strategy", "random"),
+            label_col=kw.get("label_col"), group_col=kw.get("group_col"),
+            time_col=kw.get("time_col"), seed=kw.get("seed", 1),
+            ratios=kw.get("ratios", "0.8/0.1/0.1"), repo_root=str(root))
+        return dataset.split(args)
+
+    def _manifest(self, root, sha):
+        return json.loads((Path(root) / "artifacts" / "datasets" / sha
+                           / "split.json").read_text())
+
+    def _rows_by_key(self, root, sha):
+        rows, cols = dataset.load_frozen_rows(
+            str(Path(root) / "artifacts" / "datasets" / sha))
+        return {dataset.row_key(r, cols): r for r in rows}
+
+    def test_random_deterministic_and_partitions(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = self._freeze(td, self._data())
+            self.assertEqual(self._split(td, sha, strategy="random", seed=7), 0)
+            m1 = self._manifest(td, sha)
+            self.assertEqual(self._split(td, sha, strategy="random", seed=7), 0)
+            m2 = self._manifest(td, sha)
+            self.assertEqual(m1["split_sha256"], m2["split_sha256"])
+            self.assertEqual(sum(m1["counts"].values()), 40)
+            allkeys = [k for s in ("train", "val", "test") for k in m1["members"][s]]
+            self.assertEqual(len(allkeys), len(set(allkeys)))
+
+    def test_stratified_preserves_ratios(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = self._freeze(td, self._data())
+            self.assertEqual(self._split(td, sha, strategy="stratified",
+                                         label_col="label", seed=3), 0)
+            m = self._manifest(td, sha)
+            self.assertEqual(m["counts"], {"train": 32, "val": 4, "test": 4})
+
+    def test_group_is_exclusive(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = self._freeze(td, self._data())
+            self.assertEqual(self._split(td, sha, strategy="group",
+                                         group_col="subject", seed=5), 0)
+            m = self._manifest(td, sha)
+            key2split = {k: s for s in ("train", "val", "test")
+                         for k in m["members"][s]}
+            rows = self._rows_by_key(td, sha)
+            subj = {}
+            for k, r in rows.items():
+                subj.setdefault(r["subject"], set()).add(key2split[k])
+            for s, splits in subj.items():
+                self.assertEqual(len(splits), 1, f"subject {s} leaked: {splits}")
+
+    def test_temporal_is_ordered(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = self._freeze(td, self._data())
+            self.assertEqual(self._split(td, sha, strategy="temporal",
+                                         time_col="ts", seed=1), 0)
+            m = self._manifest(td, sha)
+            rows = self._rows_by_key(td, sha)
+            ts = lambda s: [int(rows[k]["ts"]) for k in m["members"][s]]
+            self.assertLessEqual(max(ts("train")), min(ts("val")))
+            self.assertLessEqual(max(ts("val")), min(ts("test")))
+
+    def test_split_updates_contract(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = self._freeze(td, self._data())
+            self.assertEqual(self._split(td, sha, strategy="random", seed=2), 0)
+            c = json.loads((Path(td) / "artifacts" / "datasets" / sha
+                            / "CONTRACT.json").read_text())
+            self.assertEqual(c["splits"][0]["split_sha256"],
+                             self._manifest(td, sha)["split_sha256"])
+
+    def test_refuses_duplicate_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            dup = "text,label\nx,a\nx,a\n"
+            sha = self._freeze(td, dup)
+            self.assertNotEqual(self._split(td, sha, strategy="random", seed=1), 0)
+
+    def test_refuses_missing_seed_and_columns(self):
+        with tempfile.TemporaryDirectory() as td:
+            sha = self._freeze(td, self._data())
+            self.assertEqual(self._split(td, sha, strategy="random", seed=None), 2)
+            self.assertEqual(self._split(td, sha, strategy="stratified", seed=1), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
