@@ -159,9 +159,12 @@ def build_provenance(args):
     }
     datasets = []
     for spec in args.dataset or []:
-        # spec: name=path  (path may be file or dir)
-        name, _, path = spec.partition("=")
+        # spec: name=path  or  name=path#split1,split2  (path may be file or dir)
+        name, _, rest = spec.partition("=")
+        path, _, splits = rest.partition("#")
         entry = {"name": name or os.path.basename(path), "path": path}
+        if splits:
+            entry["split"] = [s.strip() for s in splits.split(",") if s.strip()]
         if os.path.isfile(path):
             entry["sha256"] = file_hash(path)
             entry["size_bytes"] = os.path.getsize(path)
@@ -179,15 +182,51 @@ def build_provenance(args):
                         entry["contract"] = contract_path
                 except (OSError, json.JSONDecodeError):
                     pass
+            # Split manifest: record which partition was consumed and its
+            # hash, so a run's data identity includes the split (data-contract).
+            manifest = os.path.join(path, "split.json")
+            if os.path.isfile(manifest):
+                try:
+                    with open(manifest) as mf:
+                        m = json.load(mf)
+                    if m.get("split_sha256"):
+                        entry["split_sha256"] = m["split_sha256"]
+                        # default consumed split: the canonical training input
+                        entry.setdefault("split", ["train"])
+                except (OSError, json.JSONDecodeError):
+                    pass
         else:
             entry["sha256"] = None
             entry["error"] = "path not found"
         datasets.append(entry)
     prov["data"] = {"dataset_refs": datasets,
-                    "preprocessing_hash": args.preprocessing_hash}
+                    "preprocessing_hash": args.preprocessing_hash,
+                    "none": bool(getattr(args, "no_data", False))}
     prov["config"] = {"path": args.config,
                       "sha256": file_hash(args.config) if args.config and os.path.isfile(args.config) else None}
     return prov
+
+
+def data_complete(prov):
+    """Data clause of the reproducibility contract (data-contract.md §6).
+
+    A run either declares it consumes no data (`none`) — `EXP.md` says
+    `## Data — none` — or every dataset ref must carry the content hash AND
+    the split hash it consumed, with a preprocessing hash alongside. Unhashed
+    or unpartitioned data fails, so this section can no longer pass by default.
+    """
+    data = prov.get("data") or {}
+    if data.get("none"):
+        return True
+    refs = data.get("dataset_refs")
+    if not refs or not data.get("preprocessing_hash"):
+        return False
+    for r in refs:
+        if not isinstance(r, dict) or r.get("error"):
+            return False
+        if not r.get("sha256") or not r.get("split") or not r.get("split_sha256"):
+            return False
+    return True
 
 
 def provenance_complete(prov):
@@ -197,7 +236,7 @@ def provenance_complete(prov):
         prov.get("code", {}).get("entrypoint"),
         bool(prov.get("determinism", {}).get("seeds")),
         prov.get("environment", {}).get("python_version"),
-        prov.get("data", {}).get("dataset_refs") is not None,
+        data_complete(prov),
         prov.get("config", {}).get("sha256"),
     ]
     return all(checks)
@@ -224,7 +263,9 @@ def main():
     ap.add_argument("--nondeterminism-note", default=None,
                     help="explain unavoidable nondeterminism, if any")
     ap.add_argument("--dataset", action="append",
-                    help="dataset ref as name=path (repeatable)")
+                    help="dataset ref as name=path[#split1,split2] (repeatable)")
+    ap.add_argument("--no-data", action="store_true",
+                    help="run consumes no dataset (EXP.md: '## Data — none')")
     ap.add_argument("--preprocessing-hash", default=None,
                     help="hash of preprocessing code path")
     args = ap.parse_args()

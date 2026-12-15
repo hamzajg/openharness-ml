@@ -41,9 +41,12 @@ Every run directory MUST contain a complete `provenance.json` produced by
   export hash, or lockfile path in the run directory)
 
 ### 4. Data identity
-- `dataset_refs`: for every dataset consumed — name, version/split, and the
-  content hash from its data contract (see `/data`)
+- `dataset_refs`: for every dataset consumed — name, the split(s) consumed
+  (`train`/`val`/`test`), the content hash from its data contract, and the
+  split hash (`split_sha256`) of the partition used (see `/data`,
+  `data-contract.md`)
 - `preprocessing_hash`: hash of the preprocessing/transforms code path
+- A run that consumes no data must say so explicitly (`EXP.md`: `## Data — none`)
 
 ### 5. Configuration
 - `config`: the full resolved configuration (all hyperparameters, all

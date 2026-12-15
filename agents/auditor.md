@@ -23,9 +23,26 @@ BLOCK` in `experiments/<exp>/AUDIT.md`.
 
 - `python skills/compare.py` — re-run significance/regression checks
 - `python skills/data_audit.py` — re-check leakage/balance claims
+- `python skills/data_audit.py --dataset <content-sha>` — data-contract
+  check: re-hash the frozen files and split membership against
+  `CONTRACT.json`, and re-derive the split's guarantees
 - `python skills/env_capture.py` — verify git SHAs resolve
 - `python skills/track.py` — cross-check the registry vs run dirs
 - Read everything; hash-check artifacts in `manifest.json`
+
+## Data-contract check
+
+Before PASS on any claim-bearing run, confirm its data clause
+(`data-contract.md` §6, `reproducibility-contract.md` §4):
+
+- `provenance.json` carries a non-null `sha256` **and** `split_sha256` for
+  every dataset ref, with `preprocessing_hash`, or the run declares
+  `## Data — none`.
+- The referenced `artifacts/datasets/<content-sha>/CONTRACT.json` resolves,
+  and `data_audit.py --dataset <content-sha>` reports no integrity or
+  split-guarantee mismatch.
+- Runs compared as a delta share **both** hashes; a differing split is
+  INCOMPARABLE, not evidence.
 
 ## What you must never do
 

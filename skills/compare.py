@@ -52,16 +52,22 @@ def read_json(path):
 
 
 def dataset_signature(run_dir):
-    """Sorted dataset content hashes from provenance.json, or None.
+    """Sorted (content_sha256, split_sha256) pairs from provenance.json, or None.
 
-    Two runs are comparable only if they share a dataset hash
-    (evidence-bundle.md); an absent/empty signature is treated as unknown.
+    Two runs are comparable only if they share *both* the dataset content
+    hash and the split hash (data-contract.md §Two hashes): the same data
+    partitioned differently is not a valid comparison. An absent/empty
+    signature is treated as unknown.
     """
     prov = read_json(os.path.join(run_dir, "provenance.json"))
     refs = (prov.get("data") or {}).get("dataset_refs") or []
-    hashes = sorted(str(r.get("sha256")) for r in refs
-                    if isinstance(r, dict) and r.get("sha256"))
-    return ",".join(hashes) if hashes else None
+    parts = []
+    for r in refs:
+        if not isinstance(r, dict) or not r.get("sha256"):
+            continue
+        parts.append(f"{r['sha256']}:{r.get('split_sha256') or ''}")
+    parts.sort()
+    return ",".join(parts) if parts else None
 
 
 def welch_ttest(a, b):
@@ -259,8 +265,8 @@ def main():
     if incomparable:
         print("INCOMPARABLE:")
         for label in incomparable:
-            print(f"  {label}: dataset hash differs from baseline — "
-                  f"not a valid comparison (evidence-bundle.md)")
+            print(f"  {label}: dataset content or split hash differs from baseline — "
+                  f"not a valid comparison (data-contract.md)")
         print()
     if regressions:
         print("REGRESSIONS:")
