@@ -63,7 +63,7 @@ openharness-ml/
 │   ├── ENV.template.md  # /init writes ENV.md from this
 │   └── blocks/          # contracts + templates
 │       ├── gates.md  evidence-bundle.md  loop.md  audit-verdicts.md   (shared, vendored)
-│       ├── reproducibility-contract.md  artifact-contract.md          (ML-specific)
+│       ├── reproducibility-contract.md  artifact-contract.md  data-contract.md   (ML-specific)
 │       └── templates/  EXP.md  GATES.md  LOOP.md
 ├── experiments/         # one dir per experiment (created by /experiment)
 ├── artifacts/           # gitignored, content-addressed heavy outputs
@@ -103,7 +103,7 @@ already scopes it.
 See `CONTRACTS.md` for the full list and sync status. Shared contracts
 (gates, evidence bundles, loop format, audit verdicts) are vendored from
 openharness and must not diverge; ML-specific contracts (reproducibility,
-artifacts) are owned here.
+artifacts, data) are owned here.
 
 ## Quality bar
 
