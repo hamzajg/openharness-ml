@@ -91,6 +91,18 @@ def classify_artifact(path):
     return "log"
 
 
+_NO_DATA_RE = re.compile(r"(?mi)^##\s+Data\s*[—–-]+\s*none\b")
+
+
+def exp_declares_no_data(exp_dir):
+    """True when EXP.md declares `## Data — none` (data-contract.md §6)."""
+    try:
+        with open(os.path.join(exp_dir, "EXP.md")) as f:
+            return _NO_DATA_RE.search(f.read()) is not None
+    except OSError:
+        return False
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -104,7 +116,10 @@ def main():
     ap.add_argument("--metrics-json", default=None,
                     help="optional path the entrypoint writes metrics JSON to")
     ap.add_argument("--repo-root", default=".", help="repo root (default: cwd)")
-    ap.add_argument("--dataset", action="append", help="dataset ref name=path")
+    ap.add_argument("--dataset", action="append",
+                    help="dataset ref name=path[#split1,split2]")
+    ap.add_argument("--no-data", action="store_true",
+                    help="run consumes no dataset (EXP.md: '## Data — none')")
     ap.add_argument("--seeds", default="{}", help="JSON object of seeds")
     ap.add_argument("--flags", default="{}", help="JSON object of deterministic flags")
     ap.add_argument("--nondeterminism-note", default=None)
@@ -166,6 +181,7 @@ def main():
         nondeterminism_note=args.nondeterminism_note,
         dataset=args.dataset or [],
         preprocessing_hash=args.preprocessing_hash,
+        no_data=args.no_data or exp_declares_no_data(exp_dir),
     ))
     complete = env_capture.provenance_complete(prov)
     prov["provenance_complete"] = complete

@@ -274,6 +274,14 @@ class TestRunExperiment(unittest.TestCase):
                 capture_output=True, text=True)
             self.assertEqual(rc.returncode, 2)
 
+    def test_exp_no_data_marker(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(Path(td))
+            self.assertFalse(run_experiment.exp_declares_no_data(str(expd)))
+            with open(expd / "EXP.md", "a") as f:
+                f.write("\n## Data — none\n")
+            self.assertTrue(run_experiment.exp_declares_no_data(str(expd)))
+
 
 class TestTrackCompareAudit(unittest.TestCase):
     def test_track_roundtrip(self):
@@ -353,6 +361,26 @@ class TestTrackCompareAudit(unittest.TestCase):
                 capture_output=True, text=True)
             self.assertIn("INCOMPARABLE", rc.stdout)
 
+    def test_compare_flags_incomparable_split_mismatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root)
+            # Same content hash, different split hash -> not comparable.
+            for rid, acc, ss in (("base", 0.90, "s1"), ("cand", 0.95, "s2")):
+                rd = expd / "runs" / rid
+                rd.mkdir(parents=True)
+                write(rd / "metrics.json", json.dumps({"accuracy": acc}))
+                write(rd / "provenance.json", json.dumps(
+                    {"data": {"dataset_refs": [
+                        {"name": "d", "sha256": "same", "split": ["train"],
+                         "split_sha256": ss}]}}))
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "compare.py"),
+                 "--exp", "exp1", "--repo-root", str(root),
+                 "--baseline", "base", "--candidate", "cand"],
+                capture_output=True, text=True)
+            self.assertIn("INCOMPARABLE", rc.stdout)
+
     def test_data_audit_leakage(self):
         with tempfile.TemporaryDirectory() as td:
             train = write(Path(td) / "train.csv",
@@ -391,14 +419,49 @@ class TestEnvCapture(unittest.TestCase):
             self.assertEqual(len(env_capture.dir_hash(str(td))), 64)
 
     def test_provenance_complete(self):
-        full = {"code": {"git_sha": "x", "entrypoint": "e"},
-                "determinism": {"seeds": {"python": 1}},
-                "environment": {"python_version": "3.13"},
-                "data": {"dataset_refs": []},
-                "config": {"sha256": "y"}}
-        self.assertTrue(env_capture.provenance_complete(full))
-        bad = dict(full, data={"dataset_refs": None})
-        self.assertFalse(env_capture.provenance_complete(bad))
+        def prov(data):
+            return {"code": {"git_sha": "x", "entrypoint": "e"},
+                    "determinism": {"seeds": {"python": 1}},
+                    "environment": {"python_version": "3.13"},
+                    "data": data,
+                    "config": {"sha256": "y"}}
+
+        ref = {"name": "d", "sha256": "abc", "split": ["train"],
+               "split_sha256": "s1"}
+        self.assertTrue(env_capture.provenance_complete(
+            prov({"dataset_refs": [ref], "preprocessing_hash": "p"})))
+        # explicit no-data opt-out
+        self.assertTrue(env_capture.provenance_complete(
+            prov({"dataset_refs": [], "none": True})))
+        # empty refs, no opt-out -> data clause fails
+        self.assertFalse(env_capture.provenance_complete(
+            prov({"dataset_refs": []})))
+        # unhashed dataset -> UNVERIFIED
+        self.assertFalse(env_capture.provenance_complete(prov(
+            {"dataset_refs": [{"name": "d", "sha256": None}],
+             "preprocessing_hash": "p"})))
+        # ref without a split hash -> fails
+        self.assertFalse(env_capture.provenance_complete(prov(
+            {"dataset_refs": [{"name": "d", "sha256": "abc", "split": ["train"]}],
+             "preprocessing_hash": "p"})))
+        # missing preprocessing hash -> fails
+        self.assertFalse(env_capture.provenance_complete(prov({"dataset_refs": [ref]})))
+
+    def test_build_provenance_records_content_and_split_hash(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "artifacts" / "datasets" / "sha1"
+            write(d / "CONTRACT.json", json.dumps({"content_sha256": "c1"}))
+            write(d / "split.json", json.dumps({"split_sha256": "s9"}))
+            args = argparse.Namespace(
+                repo_root=td, entrypoint="e", config=None, seeds="{}", flags="{}",
+                nondeterminism_note=None, dataset=[f"d={d}"],
+                preprocessing_hash="p", no_data=False)
+            prov = env_capture.build_provenance(args)
+            ref = prov["data"]["dataset_refs"][0]
+            self.assertEqual(ref["sha256"], "c1")
+            self.assertEqual(ref["split_sha256"], "s9")
+            self.assertEqual(ref["split"], ["train"])
+            self.assertTrue(env_capture.data_complete(prov))
 
 
 class TestDatasetFreeze(unittest.TestCase):
