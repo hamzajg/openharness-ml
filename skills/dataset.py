@@ -26,7 +26,6 @@ Deterministic: same inputs -> same hashes. No network.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import random
@@ -40,7 +39,12 @@ import data_audit  # noqa: E402
 
 CONTRACT_SCHEMA = "openharness.dataset/1"
 SPLIT_SCHEMA = "openharness.dataset.split/1"
-SPLITS = ("train", "val", "test")
+
+# Identity primitives live in data_audit so the auditor can re-derive them
+# independently (single source of truth — no drift between write and verify).
+SPLITS = data_audit.SPLITS
+content_hash = data_audit.content_hash
+load_frozen_rows = data_audit.load_frozen_rows
 
 
 def utc_now():
@@ -62,21 +66,6 @@ def gather_data_files(source):
             fp = os.path.join(root, n)
             entries.append((fp, os.path.relpath(fp, source)))
     return entries
-
-
-def content_hash(entries):
-    """sha256 over sorted (relpath, file-sha256) — the frozen-data identity.
-
-    Deliberately not a directory walk: the subject is an explicit file list,
-    so CONTRACT.json / audits / split manifests never enter the hash.
-    """
-    h = hashlib.sha256()
-    for rel, sha in sorted(entries):
-        h.update(rel.encode())
-        h.update(b"\x00")
-        h.update(sha.encode())
-        h.update(b"\n")
-    return h.hexdigest()
 
 
 def freeze(args):
@@ -152,33 +141,11 @@ def freeze(args):
 # split
 # --------------------------------------------------------------------------
 
-def load_frozen_rows(dataset_dir):
-    """Read every file under <dataset_dir>/data into (rows, sorted cols)."""
-    data_dir = os.path.join(dataset_dir, "data")
-    rows, cols = [], set()
-    for root, dirs, names in os.walk(data_dir):
-        dirs.sort()
-        for n in sorted(names):
-            r, c = data_audit.load_rows(os.path.join(root, n))
-            rows.extend(r)
-            cols.update(c)
-    return rows, sorted(cols)
-
-
 def row_key(row, cols):
     return data_audit.row_hash(row, cols)
 
 
-def split_hash(members):
-    """Canonical hash of a partition assignment (split name + sorted keys)."""
-    h = hashlib.sha256()
-    for name in SPLITS:
-        h.update(name.encode())
-        h.update(b"\n")
-        for k in sorted(members.get(name, [])):
-            h.update(k.encode())
-            h.update(b"\n")
-    return h.hexdigest()
+split_hash = data_audit.split_hash
 
 
 def parse_ratios(text):
