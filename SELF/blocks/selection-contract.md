@@ -148,7 +148,10 @@ without outlawing it.
   contract.md`, `trials.json` / `selection.json` schemas, `EXP.md` `## Search
   plan`, gate `G7`, `selection.py --record` / `--finalize` / `--check`, oracle
   `selection_ready` guard). Shipped.
-- **P3.2** — selection correction (Šidák/Bonferroni adjusted p). Pending.
+- **P3.2** — selection correction (`selection.py --finalize` writes
+  `correction` / `p_selection` / `p_selection_adjusted`; Šidák default,
+  `--correction bonferroni`; `--check` verifies the adjusted p matches the
+  stated correction over K; K ≤ 1 records `not_applicable`). Shipped.
 - **P3.3** — confirmation requirement + `evaluation.json` `selection` block.
   Pending.
 - **P3.4** — wiring (`/tune`, `/exp-loop`, experiment-analyst, auditor).

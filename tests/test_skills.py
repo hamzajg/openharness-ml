@@ -332,7 +332,8 @@ class TestSelectionContract(unittest.TestCase):
 
     def _finalize(self, expd, selected):
         args = argparse.Namespace(selected=selected, metric="accuracy",
-                                  select_split=None, report_split=None)
+                                  select_split=None, report_split=None,
+                                  p=None, correction="sidak")
         return selection.cmd_finalize(args, self._ctx(expd))
 
     def test_record_finalize_check_ok(self):
@@ -385,6 +386,57 @@ class TestSelectionContract(unittest.TestCase):
             write(expd / "selection.json", json.dumps(sel))
             problems = selection.validate_selection(str(expd))
             self.assertTrue(any("disagree with the ledger" in p for p in problems))
+
+    def test_correction_closed_form(self):
+        self.assertAlmostEqual(selection.sidak(0.004, 20), 1 - (1 - 0.004) ** 20)
+        self.assertEqual(selection.bonferroni(0.004, 20), min(1.0, 0.08))
+        self.assertIsNone(selection.apply_correction("sidak", None, 5))
+        self.assertIsNone(selection.apply_correction("sidak", 0.01, 1))
+
+    def test_adjusted_p_rises_with_k(self):
+        ps = [selection.sidak(0.01, k) for k in range(2, 11)]
+        self.assertEqual(ps, sorted(ps))
+
+    def test_finalize_records_correction_over_k(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1", 0.7)
+            self._record(expd, "r2", 0.9)
+            args = argparse.Namespace(selected="r2", metric="accuracy",
+                                      select_split=None, report_split=None,
+                                      p=0.01, correction="bonferroni")
+            self.assertEqual(selection.cmd_finalize(args, self._ctx(expd)), 0)
+            sel = json.loads((expd / "selection.json").read_text())
+            self.assertEqual(sel["correction"], "bonferroni")
+            self.assertEqual(sel["p_selection"], 0.01)
+            self.assertAlmostEqual(sel["p_selection_adjusted"], 0.02)
+            self.assertEqual(selection.validate_selection(str(expd)), [])
+
+    def test_finalize_single_trial_is_not_applicable(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1", 0.8)
+            self.assertEqual(self._finalize(expd, "r1"), 0)
+            sel = json.loads((expd / "selection.json").read_text())
+            self.assertEqual(sel["correction"], "not_applicable")
+            self.assertIsNone(sel["p_selection_adjusted"])
+            self.assertEqual(selection.validate_selection(str(expd)), [])
+
+    def test_check_flags_tampered_correction(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r2")
+            args = argparse.Namespace(selected="r2", metric="accuracy",
+                                      select_split=None, report_split=None,
+                                      p=0.01, correction="sidak")
+            selection.cmd_finalize(args, self._ctx(expd))
+            sel = json.loads((expd / "selection.json").read_text())
+            sel["p_selection_adjusted"] = 0.5
+            write(expd / "selection.json", json.dumps(sel))
+            problems = selection.validate_selection(str(expd))
+            self.assertTrue(any("does not match the stated correction" in p
+                                for p in problems))
 
     def test_oracle_selection_not_applicable_without_search(self):
         with tempfile.TemporaryDirectory() as td:
