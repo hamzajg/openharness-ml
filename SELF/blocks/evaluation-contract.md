@@ -68,7 +68,11 @@ is absent from it.
                   "bins": [{"bin": [0.0, 0.1], "count": 20,
                             "confidence": 0.05, "accuracy": 0.1}]},
                                                  // or {"not_applicable": "…"}
-  "error_analysis": { … }
+  "error_analysis": {                            // or {"not_applicable": "…"}
+    "n": 200, "classes": ["0", "1"], "total_errors": 12,
+    "per_class": [{"label": "0", "support": 100, "errors": 5, "error_rate": 0.05}],
+    "top_confusions": [{"true": "1", "pred": "0", "count": 7}]
+  }
 }
 ```
 
@@ -136,7 +140,11 @@ Accuracy alone does not satisfy the contract for a probabilistic model.
 
 `evaluation.json.split` names the held-out split; a number sourced from a
 train/val split is not a test number. The oracle's EVALUATE→RECORD
-transition requires a valid, non-stub `evaluation.json`.
+transition requires a valid, non-stub `evaluation.json`, and
+`oracle.py finish --outcome=advance` requires one too.
+`evaluate.py --check` validates `EVALUATION.md` against this contract
+(required sections, every metric/run-id cited, every EXP.md criterion
+present); it exits 1 on a violation so it can gate the loop.
 
 ### 6. Predictions artifact is optional but explicit
 
@@ -194,5 +202,8 @@ claim honest.
   per-slice deltas, `robustness` worst slice + max gap + `regressed_slices`
   flag, binary ECE/Brier/reliability when a predictions artifact carries
   probabilities, `not_applicable` + reason otherwise). Shipped.
-- **P2.4** — error analysis + wiring (`--check`, `/eval`, analyst, auditor).
-  Pending.
+- **P2.4** — error analysis + wiring (`evaluate.py` confusion/error
+  summary, `evaluate.py --check` validating `EVALUATION.md` against this
+  contract, `/eval` + experiment-analyst + auditor consume `evaluation.json`,
+  `oracle.py finish --outcome=advance` requires a valid `evaluation.json`).
+  Shipped.

@@ -634,6 +634,11 @@ def cmd_finish(args, ctx):
               f"{[r['run_id'] for r in unverified]}")
     if outcome == "advance" and not verified_claims:
         problems.append("advance requires ≥1 VERIFIED run supporting the claim")
+    if outcome == "advance":
+        ok, why = evaluation_ready(expd)
+        if not ok:
+            problems.append(f"advance requires a valid evaluation.json ({why}) "
+                            "— evaluation-contract.md")
     if problems:
         for p in problems:
             print(f"cannot finish: {p}", file=sys.stderr)

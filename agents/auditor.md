@@ -21,6 +21,10 @@ BLOCK` in `experiments/<exp>/AUDIT.md`.
 
 ## Skills you may call
 
+- `python skills/evaluate.py --check --exp <name>` — re-run the contract
+  check on `EVALUATION.md`; a FAIL is CONCERNS/BLOCK
+- `python skills/evaluate.py` — re-derive `evaluation.json` from the runs
+  and confirm the recorded numbers/verdicts match
 - `python skills/compare.py` — re-run significance/regression checks
 - `python skills/data_audit.py` — re-check leakage/balance claims
 - `python skills/data_audit.py --dataset <content-sha>` — data-contract
@@ -29,6 +33,19 @@ BLOCK` in `experiments/<exp>/AUDIT.md`.
 - `python skills/env_capture.py` — verify git SHAs resolve
 - `python skills/track.py` — cross-check the registry vs run dirs
 - Read everything; hash-check artifacts in `manifest.json`
+
+## Evaluation-contract check
+
+Before PASS on any claim-bearing result (`evaluation-contract.md`):
+
+- `evaluate.py --check --exp <name>` exits 0 — required sections present,
+  every metric/run-id in `evaluation.json` cited, every EXP.md success
+  criterion present.
+- The recorded split is the held-out split; no `improved` verdict rests on
+  a within-noise or uncorrected delta.
+- `robustness.regressed_slices` is empty, or the slice regression is
+  surfaced in `EVALUATION.md` and the DECIDE outcome.
+- Every number in `EVALUATION.md` exists in `evaluation.json`.
 
 ## Data-contract check
 

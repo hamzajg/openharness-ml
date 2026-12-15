@@ -208,11 +208,28 @@ class TestFinishGates(unittest.TestCase):
             self.assertEqual(rc, 2)
             self.assertIn("VERIFIED", err)
 
+    def test_advance_requires_evaluation_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "EVALUATION.md", "# E\nrun-1\n")
+            write(expd / "AUDIT.md", "## Findings\n- ok\nAUDIT: PASS\n")
+            st = oracle.load_state(str(expd))
+            st["decision"] = {"outcome": "advance"}
+            st["runs"] = [{"run_id": "run-1", "state": "COMPLETE"}]
+            oracle.save_state(str(expd), st)
+            rc, err = self._finish(expd, "advance")
+            self.assertEqual(rc, 2)
+            self.assertIn("evaluation.json", err)
+
     def test_finish_advance_ok(self):
         with tempfile.TemporaryDirectory() as td:
             expd = make_exp(td)
             write(expd / "EVALUATION.md", "# E\nrun-1\n")
             write(expd / "AUDIT.md", "## Findings\n- ok\nAUDIT: PASS\n")
+            write(expd / "evaluation.json", json.dumps({
+                "schema": oracle.EVAL_SCHEMA, "experiment": "exp1",
+                "baseline": ["b1"], "candidates": ["run-1"],
+                "comparisons": [{"metric": "accuracy", "verdict": "improved"}]}))
             st = oracle.load_state(str(expd))
             st["decision"] = {"outcome": "advance"}
             st["runs"] = [{"run_id": "run-1", "state": "COMPLETE"}]
@@ -429,6 +446,68 @@ class TestEvaluate(unittest.TestCase):
             self.assertAlmostEqual(cal["ece"], exp_ece, places=6)
             self.assertAlmostEqual(cal["brier"], 0.025, places=6)
             self.assertEqual(cal["n"], 4)
+
+    def test_error_analysis_confusion(self):
+        recs = [{"y_true": 0, "y_pred": 0}, {"y_true": 0, "y_pred": 1},
+                {"y_true": 1, "y_pred": 0}, {"y_true": 1, "y_pred": 0},
+                {"y_true": 1, "y_pred": 1}]
+        ea = evaluate.error_analysis(recs)
+        self.assertEqual(ea["n"], 5)
+        self.assertEqual(ea["total_errors"], 3)
+        self.assertEqual(ea["top_confusions"][0], {"true": "1", "pred": "0", "count": 2})
+        pc = {r["label"]: r for r in ea["per_class"]}
+        self.assertEqual(pc["0"]["errors"], 1)
+        self.assertEqual(pc["1"]["errors"], 2)
+
+    def test_error_analysis_absent_is_none(self):
+        self.assertIsNone(evaluate.error_analysis([{"key": "x"}]))
+
+    def test_build_includes_error_analysis(self):
+        with tempfile.TemporaryDirectory() as td:
+            recs = [{"y_true": 0, "y_pred": 0}, {"y_true": 1, "y_pred": 0}]
+            self._run_pred(td, "c0", {"accuracy": 0.5}, recs)
+            self._run(td, "b0", {"accuracy": 0.5})
+            doc = evaluate.build(self._args(td, "b0", "c0", metric="accuracy"))
+            self.assertEqual(doc["error_analysis"]["total_errors"], 1)
+
+    def _contract_doc(self, expd, eval_md):
+        write(expd / "EXP.md", "# EXP\n## Success criteria\n"
+              "| Metric | Baseline | Threshold | Split |\n|---|---|---|---|\n"
+              "| accuracy | b1 | >= 0.85 | test |\n")
+        write(expd / "EVALUATION.md", eval_md)
+        write(expd / "evaluation.json", json.dumps({
+            "schema": "openharness.evaluation/1", "experiment": "exp1",
+            "baseline": ["b0"], "candidates": ["c0"],
+            "comparisons": [{"metric": "accuracy", "verdict": "improved"}]}))
+
+    def test_check_flags_missing_section(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = Path(td) / "experiments" / "exp1"
+            expd.mkdir(parents=True)
+            self._contract_doc(expd, "# EVAL\n## Comparison\naccuracy b0/c0\n")
+            problems = evaluate.check(str(expd))
+            self.assertTrue(any("Significance" in p for p in problems))
+            self.assertTrue(any("Calibration" in p for p in problems))
+
+    def test_check_passes_on_complete_doc(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = Path(td) / "experiments" / "exp1"
+            expd.mkdir(parents=True)
+            body = ["# EVAL", "## Comparison", "accuracy b0 c0",
+                    "## Significance", "## Criteria", "## Per-slice",
+                    "## Calibration", "## Error analysis", "## Verdict"]
+            self._contract_doc(expd, "\n".join(body) + "\n")
+            self.assertEqual(evaluate.check(str(expd)), [])
+
+    def test_check_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = Path(td) / "experiments" / "exp1"
+            expd.mkdir(parents=True)
+            self._contract_doc(expd, "# EVAL\n## Comparison\n")
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "evaluate.py"), "--check",
+                 "--exp", "exp1", "--repo-root", td], capture_output=True)
+            self.assertEqual(rc.returncode, 1)
 
     def test_cli_help_exits_zero(self):
         rc = subprocess.run([sys.executable, str(SKILLS / "evaluate.py"), "--help"],
