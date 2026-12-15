@@ -204,6 +204,14 @@ def split_ids(s):
     return [x.strip() for x in s.split(",") if x.strip()]
 
 
+def selection_block(expd):
+    """The selection.json record this evaluation rests on, or None."""
+    sel = compare.read_json(os.path.join(expd, "selection.json"))
+    if not isinstance(sel, dict) or sel.get("schema") != "openharness.selection/1":
+        return None
+    return sel
+
+
 # ---------- predictions artifact (ADR 0002 §4) ----------
 
 _ACCURACY_HINTS = ("acc", "accuracy", "correct", "precision", "recall", "f1")
@@ -468,10 +476,24 @@ def build(args):
     repo_root = os.path.abspath(args.repo_root)
     base_ids = split_ids(args.baseline)
     cand_ids = split_ids(args.candidate)
+    exp_path = (os.path.join(repo_root, "experiments", args.exp)
+                if args.exp else None)
+    sel = selection_block(exp_path) if exp_path else None
+    sel_trials = (sel.get("trials") if isinstance(sel, dict)
+                  and isinstance(sel.get("trials"), int) else 0)
+    sel_metric = (sel or {}).get("metric")
+    sel_selected = (sel or {}).get("selected")
+    raw_conf = (sel or {}).get("confirmation")
+    sel_conf = ([c for c in raw_conf if isinstance(c, str)]
+                if isinstance(raw_conf, list) else [])
+
     wanted = base_ids + cand_ids
+    for c in sel_conf:
+        if c not in wanted and compare.find_run_dir(repo_root, args.exp, c):
+            wanted.append(c)
 
     exp_name, per_run = compare.collect_samples(repo_root, args.exp, args.export, wanted)
-    missing = [i for i in wanted if i not in per_run]
+    missing = [i for i in base_ids + cand_ids if i not in per_run]
     if missing:
         print(f"error: run(s) not found: {', '.join(missing)}", file=sys.stderr)
         return None
@@ -501,6 +523,16 @@ def build(args):
     for key in shared:
         bvals = [r[key] for r in base_runs]
         cvals = [r[key] for r in cand_runs]
+        reported_from = "candidate"
+        # A confirmed selection reports the confirmation's estimate, not the
+        # winner's (selection-contract.md §4): swap in the fresh runs' values.
+        if sel_trials > 1 and key == sel_metric and (sel or {}).get("confirmed"):
+            avail = [i for i in sel_conf if i in per_run
+                     and isinstance(per_run[i].get("metrics"), dict)
+                     and key in per_run[i]["metrics"]]
+            if avail:
+                cvals = [per_run[i]["metrics"][key] for i in avail]
+                reported_from = "confirmation"
         bs = group_stats(bvals, args.alpha)
         cs = group_stats(cvals, args.alpha)
         delta = cs["mean"] - bs["mean"]
@@ -515,6 +547,7 @@ def build(args):
             "p_adjusted": None,
             "significant": None,
             "verdict": "incomparable" if incomparable else "undetermined",
+            "reported_from": reported_from,
         }
         if not incomparable:
             _, p, _ = welch(bvals, cvals)
@@ -539,6 +572,16 @@ def build(args):
                 c["delta"], c["p_adjusted"], args.alpha,
                 compare.higher_is_better(key),
                 c["baseline"]["n"], c["candidate"]["n"])
+
+    # A best-of-K candidate may not stand as `improved` without a confirmation
+    # (selection-contract.md §4): demote an unconfirmed selected candidate.
+    if sel_trials > 1 and sel_selected in cand_ids \
+            and not (sel or {}).get("confirmed"):
+        for c in comparisons:
+            if c["metric"] == sel_metric and c["verdict"] == "improved":
+                c["verdict"] = "within-noise"
+                c["demoted"] = ("selected candidate is unconfirmed "
+                                "(selection-contract.md)")
 
     # predictions-derived sections: slices/robustness + calibration (ADR 0002 §3-4)
     base_dir = per_run[base_ids[0]].get("dir")
@@ -589,6 +632,15 @@ def build(args):
         "calibration": calib,
         "error_analysis": err,
     }
+    if sel:
+        doc["selection"] = {
+            "trials": sel.get("trials"),
+            "select_split": sel.get("select_split"),
+            "report_split": sel.get("report_split"),
+            "selected": sel.get("selected"),
+            "confirmation": sel_conf,
+            "confirmed": bool(sel.get("confirmed")),
+        }
     return doc
 
 

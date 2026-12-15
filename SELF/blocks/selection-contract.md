@@ -153,6 +153,9 @@ without outlawing it.
   `--correction bonferroni`; `--check` verifies the adjusted p matches the
   stated correction over K; K ≤ 1 records `not_applicable`). Shipped.
 - **P3.3** — confirmation requirement + `evaluation.json` `selection` block.
-  Pending.
+  `selection.py --finalize` requires a distinct `--confirmation` when K > 1;
+  oracle `selection_ready` requires the confirmation to resolve to COMPLETE
+  runs; `evaluate.py` cites the record and demotes an unconfirmed selected
+  `improved` verdict, reporting the confirmation's estimate. Shipped.
 - **P3.4** — wiring (`/tune`, `/exp-loop`, experiment-analyst, auditor).
   Pending.

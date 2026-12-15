@@ -272,8 +272,10 @@ def selection_ready(expd):
 
     K is the trial count from the append-only ledger (`trials.json`). When a
     search happened (K > 1) a valid `selection.json` is required; a
-    missing/stub record is a violation (selection-contract.md). Validates the
-    envelope only — the correction and confirmation are filled by
+    missing/stub record is a violation (selection-contract.md). For K > 1 the
+    record must also carry a non-empty `confirmation` whose run-ids are
+    distinct from the trials/selected run and resolve to COMPLETE runs on
+    disk. Validates the envelope only — the correction is filled by
     skills/selection.py.
     """
     ledger = read_json(os.path.join(expd, "trials.json"))
@@ -307,6 +309,21 @@ def selection_ready(expd):
         return False, "selection.json selected run-id is not in trial_ids"
     if k and tids and sorted(tids) != sorted(x for x in trial_ids if x):
         return False, "selection.json trial_ids disagree with the ledger"
+    if k > 1:
+        conf = sel.get("confirmation")
+        if not isinstance(conf, list) or not conf \
+                or not all(isinstance(x, str) and x for x in conf):
+            return False, "selection.json needs a non-empty confirmation when K > 1"
+        if sel.get("confirmed") is not True:
+            return False, "selection.json confirmed must be true when K > 1"
+        reused = [c for c in conf if c in tids or c == sel["selected"]]
+        if reused:
+            return False, ("selection.json confirmation must be distinct from "
+                           "the trials and the selected run")
+        disk = scan_runs(expd)
+        for c in conf:
+            if c not in disk or not disk[c].get("completed"):
+                return False, f"confirmation run {c} is not a COMPLETE run on disk"
     return True, "selection present and valid"
 
 

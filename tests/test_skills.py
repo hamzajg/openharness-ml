@@ -330,10 +330,11 @@ class TestSelectionContract(unittest.TestCase):
         args = argparse.Namespace(run=rid, source="tune", iteration=0, metric="accuracy")
         return selection.cmd_record(args, self._ctx(expd))
 
-    def _finalize(self, expd, selected):
+    def _finalize(self, expd, selected, confirmation=None):
         args = argparse.Namespace(selected=selected, metric="accuracy",
                                   select_split=None, report_split=None,
-                                  p=None, correction="sidak")
+                                  p=None, correction="sidak",
+                                  confirmation=confirmation)
         return selection.cmd_finalize(args, self._ctx(expd))
 
     def test_record_finalize_check_ok(self):
@@ -345,7 +346,7 @@ class TestSelectionContract(unittest.TestCase):
             self.assertEqual(len(ledger["trials"]), 2)
             self.assertEqual(ledger["planned"], 2)
             self.assertEqual(ledger["trials"][1]["value"], 0.9)
-            self.assertEqual(self._finalize(expd, "r2"), 0)
+            self.assertEqual(self._finalize(expd, "r2", "rconf"), 0)
             sel = json.loads((expd / "selection.json").read_text())
             self.assertEqual(sel["trials"], 2)
             self.assertEqual(sel["selected"], "r2")
@@ -379,7 +380,7 @@ class TestSelectionContract(unittest.TestCase):
             expd = self._exp(td)
             self._record(expd, "r1")
             self._record(expd, "r2")
-            self._finalize(expd, "r2")
+            self._finalize(expd, "r2", "rconf")
             sel = json.loads((expd / "selection.json").read_text())
             sel["trial_ids"] = ["r1"]
             sel["trials"] = 1
@@ -404,7 +405,8 @@ class TestSelectionContract(unittest.TestCase):
             self._record(expd, "r2", 0.9)
             args = argparse.Namespace(selected="r2", metric="accuracy",
                                       select_split=None, report_split=None,
-                                      p=0.01, correction="bonferroni")
+                                      p=0.01, correction="bonferroni",
+                                      confirmation="rconf")
             self.assertEqual(selection.cmd_finalize(args, self._ctx(expd)), 0)
             sel = json.loads((expd / "selection.json").read_text())
             self.assertEqual(sel["correction"], "bonferroni")
@@ -429,7 +431,8 @@ class TestSelectionContract(unittest.TestCase):
             self._record(expd, "r2")
             args = argparse.Namespace(selected="r2", metric="accuracy",
                                       select_split=None, report_split=None,
-                                      p=0.01, correction="sidak")
+                                      p=0.01, correction="sidak",
+                                      confirmation="rconf")
             selection.cmd_finalize(args, self._ctx(expd))
             sel = json.loads((expd / "selection.json").read_text())
             sel["p_selection_adjusted"] = 0.5
@@ -437,6 +440,46 @@ class TestSelectionContract(unittest.TestCase):
             problems = selection.validate_selection(str(expd))
             self.assertTrue(any("does not match the stated correction" in p
                                 for p in problems))
+
+    def test_finalize_requires_confirmation_when_searched(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r2")
+            self.assertEqual(self._finalize(expd, "r2"), 2)
+            self.assertFalse((expd / "selection.json").exists())
+
+    def test_finalize_rejects_confirmation_reusing_a_trial(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r2")
+            self.assertEqual(self._finalize(expd, "r2", "r1"), 2)
+
+    def test_finalize_records_confirmation(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r2")
+            self.assertEqual(self._finalize(expd, "r2", "rc1,rc2"), 0)
+            sel = json.loads((expd / "selection.json").read_text())
+            self.assertEqual(sel["confirmation"], ["rc1", "rc2"])
+            self.assertTrue(sel["confirmed"])
+            self.assertEqual(selection.validate_selection(str(expd)), [])
+
+    def test_oracle_confirmation_must_resolve_on_disk(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)
+            self._record(expd, "r1")
+            self._record(expd, "r2")
+            self._finalize(expd, "r2", "rc1")
+            ok, why = oracle.selection_ready(str(expd))
+            self.assertFalse(ok)
+            self.assertIn("COMPLETE", why)
+            write(expd / "runs" / "rc1" / "manifest.json",
+                  json.dumps({"status": "COMPLETE"}))
+            ok, why = oracle.selection_ready(str(expd))
+            self.assertTrue(ok, why)
 
     def test_oracle_selection_not_applicable_without_search(self):
         with tempfile.TemporaryDirectory() as td:
@@ -551,6 +594,63 @@ class TestEvaluate(unittest.TestCase):
             self.assertEqual(c["verdict"], "undetermined")
             self.assertIsNone(c["baseline"]["ci"])
             self.assertIsNone(c["p_value"])
+
+    def test_build_demotes_unconfirmed_selected_candidate(self):
+        with tempfile.TemporaryDirectory() as td:
+            for i, v in enumerate((0.80, 0.81, 0.79)):
+                self._run(td, f"b{i}", {"accuracy": v})
+            for i, v in enumerate((0.90, 0.91, 0.89)):
+                self._run(td, f"c{i}", {"accuracy": v})
+            sel = {"schema": "openharness.selection/1", "experiment": "exp1",
+                   "metric": "accuracy", "selected": "c0", "trials": 2,
+                   "confirmed": False, "confirmation": [],
+                   "correction": "sidak", "p_selection": 0.01,
+                   "p_selection_adjusted": 0.02}
+            write(Path(td) / "experiments" / "exp1" / "selection.json",
+                  json.dumps(sel))
+            doc = evaluate.build(self._args(td, "b0,b1,b2", "c0,c1,c2"))
+            self.assertEqual(doc["comparisons"][0]["verdict"], "within-noise")
+            self.assertFalse(doc["selection"]["confirmed"])
+
+    def test_build_confirmed_selection_reports_confirmation(self):
+        with tempfile.TemporaryDirectory() as td:
+            for i, v in enumerate((0.80, 0.81, 0.79)):
+                self._run(td, f"b{i}", {"accuracy": v})
+            for i, v in enumerate((0.90, 0.91, 0.89)):
+                self._run(td, f"c{i}", {"accuracy": v})
+            for i, v in enumerate((0.88, 0.89, 0.87)):
+                self._run(td, f"k{i}", {"accuracy": v})
+            sel = {"schema": "openharness.selection/1", "experiment": "exp1",
+                   "metric": "accuracy", "selected": "c0", "trials": 2,
+                   "confirmed": True, "confirmation": ["k0", "k1", "k2"],
+                   "correction": "sidak", "p_selection": 0.01,
+                   "p_selection_adjusted": 0.02}
+            write(Path(td) / "experiments" / "exp1" / "selection.json",
+                  json.dumps(sel))
+            doc = evaluate.build(self._args(td, "b0,b1,b2", "c0,c1,c2"))
+            c = doc["comparisons"][0]
+            self.assertEqual(c["reported_from"], "confirmation")
+            self.assertAlmostEqual(c["candidate"]["mean"], 0.88, places=6)
+            self.assertEqual(c["verdict"], "improved")
+            self.assertTrue(doc["selection"]["confirmed"])
+
+    def test_build_confirmed_but_non_surviving_is_within_noise(self):
+        with tempfile.TemporaryDirectory() as td:
+            for i, v in enumerate((0.80, 0.81, 0.79)):
+                self._run(td, f"b{i}", {"accuracy": v})
+            for i, v in enumerate((0.90, 0.91, 0.89)):
+                self._run(td, f"c{i}", {"accuracy": v})
+            for i, v in enumerate((0.801, 0.802, 0.799)):
+                self._run(td, f"k{i}", {"accuracy": v})
+            sel = {"schema": "openharness.selection/1", "experiment": "exp1",
+                   "metric": "accuracy", "selected": "c0", "trials": 2,
+                   "confirmed": True, "confirmation": ["k0", "k1", "k2"],
+                   "correction": "sidak", "p_selection": 0.01,
+                   "p_selection_adjusted": 0.02}
+            write(Path(td) / "experiments" / "exp1" / "selection.json",
+                  json.dumps(sel))
+            doc = evaluate.build(self._args(td, "b0,b1,b2", "c0,c1,c2"))
+            self.assertEqual(doc["comparisons"][0]["verdict"], "within-noise")
 
     def test_build_within_noise(self):
         with tempfile.TemporaryDirectory() as td:

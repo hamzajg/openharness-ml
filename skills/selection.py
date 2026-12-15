@@ -20,6 +20,7 @@ Usage:
   selection.py --exp <name> --record --run <run-id> [--source tune|loop]
                [--iteration N] [--metric <key>] [--repo-root .]
   selection.py --exp <name> --finalize --selected <run-id>
+               [--confirmation <run-id[,…]>]
                [--metric <key>] [--correction sidak|bonferroni] [--p <float>]
                [--select-split val] [--report-split test] [--repo-root .]
   selection.py --exp <name> --check [--repo-root .]
@@ -156,6 +157,13 @@ def candidate_p(expd, metric):
     return None
 
 
+def parse_ids(text):
+    """Parse a comma/space separated run-id list; empty -> []."""
+    if not text:
+        return []
+    return [x for x in re.split(r"[,\s]+", text.strip()) if x]
+
+
 def cmd_record(args, ctx):
     root, expd, name = ctx
     ledger = load_ledger(expd) or {"schema": TRIALS_SCHEMA, "experiment": name,
@@ -200,6 +208,24 @@ def cmd_finalize(args, ctx):
     plan = parse_search_plan(read_text(os.path.join(expd, "EXP.md")))
     metric = args.metric or (ledger or {}).get("metric") or plan["metric"]
     k = len(ids)
+    conf = parse_ids(args.confirmation)
+    if k > 1:
+        if not conf:
+            print("error: K > 1 requires --confirmation <run-id[,…]> distinct "
+                  "from the trials and the selected run", file=sys.stderr)
+            return 2
+        reused = [c for c in conf if c in ids or c == args.selected]
+        if reused:
+            print(f"error: confirmation run(s) must be distinct from the trials "
+                  f"and the selected run: {', '.join(reused)}", file=sys.stderr)
+            return 2
+        confirmed = True
+    else:
+        if conf:
+            print("error: --confirmation is only for a search (K > 1)",
+                  file=sys.stderr)
+            return 2
+        confirmed = False
     p_sel = args.p if args.p is not None else candidate_p(expd, metric)
     if k <= 1:
         correction, p_adj = "not_applicable", None
@@ -219,13 +245,16 @@ def cmd_finalize(args, ctx):
         "correction": correction,
         "p_selection": p_sel,
         "p_selection_adjusted": p_adj,
+        "confirmation": conf,
+        "confirmed": confirmed,
     }
     write_json(os.path.join(expd, "selection.json"), sel)
     corr = ("no search" if correction == "not_applicable"
             else f"{correction} p {p_sel}→{p_adj}" if p_adj is not None
             else f"{correction} (no p available)")
+    conf_note = f"; confirmed by {len(conf)}" if confirmed else ""
     print(f"selection frozen: selected={args.selected} K={k} "
-          f"({sel['select_split']}→{sel['report_split']}; {corr})")
+          f"({sel['select_split']}→{sel['report_split']}; {corr}{conf_note})")
     return 0
 
 
@@ -289,6 +318,21 @@ def validate_selection(expd):
     elif corr not in (None, "not_applicable"):
         problems.append("selection.json correction must be 'not_applicable' "
                         "when K <= 1")
+    conf = sel.get("confirmation")
+    if k > 1:
+        if not isinstance(conf, list) or not conf \
+                or not all(isinstance(x, str) and x for x in conf):
+            problems.append("selection.json needs a non-empty confirmation "
+                            "when K > 1")
+        else:
+            reused = [c for c in conf if c in tids or c == sel.get("selected")]
+            if reused:
+                problems.append("selection.json confirmation run-id(s) must be "
+                                "distinct from the trials and the selected run")
+        if sel.get("confirmed") is not True:
+            problems.append("selection.json confirmed must be true when K > 1")
+    elif conf:
+        problems.append("selection.json confirmation must be empty when K <= 1")
     return problems
 
 
@@ -320,6 +364,8 @@ def main():
                     help="multiplicity correction over K (default: sidak)")
     ap.add_argument("--p", type=float, default=None,
                     help="candidate p (default: reuse evaluation.json's p_value)")
+    ap.add_argument("--confirmation", default=None,
+                    help="fresh confirmation run-id[,…] (required when K > 1)")
     ap.add_argument("--select-split", default=None)
     ap.add_argument("--report-split", default=None)
     args = ap.parse_args()
