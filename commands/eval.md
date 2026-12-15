@@ -1,7 +1,7 @@
 # /eval <name> — Evaluate an experiment against its named baseline
 
-Run the benchmark suite, compare against the baseline, write
-`EVALUATION.md`, and flag regressions.
+Produce the checked record `evaluation.json`, write `EVALUATION.md` citing
+it, and flag regressions.
 
 ## Arguments
 
@@ -16,22 +16,39 @@ Run the benchmark suite, compare against the baseline, write
 3. If evaluation hasn't run yet, execute the eval entrypoint via
    `run_experiment.py` (eval-only config is fine — it is still a run with
    provenance).
-4. Compare:
+4. Produce the checked record `experiments/<name>/evaluation.json`:
    ```
-   python skills/compare.py --exp <name> --baseline <baseline-run> \
-     --candidate <run-id> [--metric <key>]
+   python skills/evaluate.py --exp <name> --baseline <run-id[,ids]> \
+     --candidate <run-id[,ids]> [--metric <key>] [--slices <field>]
    ```
-   For multi-seed evidence use `track.py export` + `--export`.
-5. Write `experiments/<name>/EVALUATION.md`:
-   - metric table: baseline value, candidate value(s), delta, run-ids
+   Multi-seed groups: pass comma-separated run-ids per side (t-based CIs,
+   Cohen's d, and the Holm-corrected Welch test are computed). `--slices`
+   names a predictions-artifact column (`kind: predictions`); calibration
+   and error analysis are included when the artifact carries probabilities
+   / `y_true`+`y_pred`. Absent an artifact, those sections are recorded
+   `not_applicable` with a reason. Use `compare.py` for a quick table during
+   CONFIGURE/TRAIN; `evaluate.py` produces the recorded artifact.
+5. Write `experiments/<name>/EVALUATION.md` from
+   `SELF/blocks/templates/EVALUATION.md`, citing `evaluation.json`:
+   - metric table: baseline value, candidate value(s), delta, CI, run-ids
    - per-criterion verdict vs EXP.md thresholds (met / not met / regressed)
-   - statistical note (n per side; UNDETERMINED if single-run)
+   - significance note (n per side, corrected p, effect size; UNDETERMINED
+     if single-run)
+   - per-slice / calibration / error-analysis sections, or `not applicable —
+     <reason>`
    - every number cites a run-id — no orphan claims
-6. `oracle.py record` any eval-only runs, then `oracle.py next` → DECIDE.
+6. Validate: `python skills/evaluate.py --check --exp <name>` — exits 1 on a
+   missing section, an uncited metric/run-id, or a missing EXP.md criterion.
+   Fix EVALUATION.md until it passes.
+7. `oracle.py record` any eval-only runs, then `oracle.py next` → DECIDE.
 
 ## Rules
 
 - Test-split metrics only in EVALUATION.md; val metrics belong in run logs.
+- EVALUATE→RECORD requires a valid, non-stub `evaluation.json`
+  (`oracle.py`); gate `G6` blocks RECORD on its presence.
+- A slice regression beyond tolerance (`robustness.regressed_slices`) fails
+  the evaluation even if the aggregate metric improved.
 - A REGRESSION flag from compare.py must appear in EVALUATION.md and feed
   the DECIDE outcome (usually `iterate`).
 - Regressions vs non-inferiority constraints in EXP.md count as failure

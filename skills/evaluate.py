@@ -34,14 +34,19 @@ Usage:
               [--out <path>] [--repo-root .]
   evaluate.py --export <track.json> --baseline <ids> --candidate <ids> \\
               --exp <name> [--out <path>]
+  evaluate.py --check --exp <name> [--repo-root .]
 
-Exit 0 on success; 2 on usage/data error (e.g. no shared metric).
+`--check` validates experiments/<name>/EVALUATION.md against the contract:
+the required sections are present, every metric / run-id / EXP.md success
+criterion in evaluation.json appears in the prose. Exit 0 compliant, 1 on
+violation. Otherwise exit 0 on success; 2 on usage/data error.
 """
 
 import argparse
 import json
 import math
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from statistics import mean, stdev
@@ -364,6 +369,101 @@ def calibration(records, bins=10):
     return {"ece": ece, "brier": brier, "bins": out, "n": n}
 
 
+def error_analysis(records):
+    """Confusion/error summary from per-sample y_true/y_pred, or None."""
+    pairs = []
+    for rec in records:
+        if isinstance(rec, dict) and rec.get("y_true") is not None \
+                and rec.get("y_pred") is not None:
+            pairs.append((str(rec["y_true"]), str(rec["y_pred"])))
+    if not pairs:
+        return None
+    labels = sorted({y for pair in pairs for y in pair})
+    counts, confusions = {}, {}
+    errors = 0
+    for yt, yp in pairs:
+        c = counts.setdefault(yt, {"support": 0, "correct": 0, "errors": 0})
+        c["support"] += 1
+        if yt == yp:
+            c["correct"] += 1
+        else:
+            c["errors"] += 1
+            errors += 1
+            confusions[(yt, yp)] = confusions.get((yt, yp), 0) + 1
+    per_class = []
+    for label in labels:
+        c = counts.get(label, {"support": 0, "correct": 0, "errors": 0})
+        per_class.append({"label": label, "support": c["support"],
+                          "errors": c["errors"],
+                          "error_rate": (c["errors"] / c["support"]) if c["support"] else 0.0})
+    top = sorted(confusions.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    return {"n": len(pairs), "classes": labels, "per_class": per_class,
+            "top_confusions": [{"true": t, "pred": p, "count": n} for (t, p), n in top],
+            "total_errors": errors}
+
+
+# ---------- contract check (--check) ----------
+
+REQUIRED_SECTIONS = ("## Comparison", "## Significance", "## Criteria",
+                     "## Per-slice", "## Calibration", "## Error analysis",
+                     "## Verdict")
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def exp_criteria_metrics(expd):
+    """Metric names from EXP.md's '## Success criteria' table, or []."""
+    text = _read(os.path.join(expd, "EXP.md"))
+    m = re.search(r"##\s+Success criteria(.*?)(?=\n##\s|\Z)", text, re.DOTALL)
+    if not m:
+        return []
+    metrics = []
+    for line in m.group(1).splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        first = line.strip("|").split("|")[0].strip()
+        if not first or first.lower() == "metric" or set(first) <= set("-: ") or "<<" in first:
+            continue
+        metrics.append(first)
+    return metrics
+
+
+def check(expd, repo_root=None):
+    """Validate EVALUATION.md against evaluation-contract.md. Returns problems."""
+    problems = []
+    text = _read(os.path.join(expd, "EVALUATION.md"))
+    if not text.strip():
+        return ["EVALUATION.md missing or empty"]
+    if "<<" in text and ">>" in text:
+        problems.append("EVALUATION.md still contains <<...>> placeholders")
+    for section in REQUIRED_SECTIONS:
+        if section not in text:
+            problems.append(f"EVALUATION.md missing required section: {section}")
+    ev = compare.read_json(os.path.join(expd, "evaluation.json"))
+    if not ev:
+        problems.append("evaluation.json missing or unreadable")
+    else:
+        comps = ev.get("comparisons")
+        for c in comps if isinstance(comps, list) else []:
+            metric = c.get("metric") if isinstance(c, dict) else None
+            if metric and metric not in text:
+                problems.append(f"metric '{metric}' in evaluation.json absent from EVALUATION.md")
+        for rid in (ev.get("baseline") or []) + (ev.get("candidates") or []):
+            if isinstance(rid, str) and rid not in text:
+                problems.append(f"run-id '{rid}' in evaluation.json absent from EVALUATION.md")
+    for metric in exp_criteria_metrics(expd):
+        if metric not in text:
+            problems.append(f"EXP.md success criterion '{metric}' absent from EVALUATION.md")
+    return problems
+
+
 def build(args):
     repo_root = os.path.abspath(args.repo_root)
     base_ids = split_ids(args.baseline)
@@ -462,6 +562,16 @@ def build(args):
         calib = {"not_applicable":
                  "no per-sample probabilities in a predictions artifact"}
 
+    err = None
+    for pred in (cand_pred, base_pred):
+        if pred:
+            err = error_analysis(load_records(pred))
+            if err is not None:
+                break
+    if err is None:
+        err = {"not_applicable":
+               "no per-sample y_true/y_pred in a predictions artifact"}
+
     doc = {
         "schema": SCHEMA,
         "experiment": exp_name,
@@ -477,6 +587,7 @@ def build(args):
         "slices": slices,
         "robustness": robustness,
         "calibration": calib,
+        "error_analysis": err,
     }
     return doc
 
@@ -517,6 +628,13 @@ def summarize(doc):
         print(f"\ncalibration: ECE={cal['ece']:.4g}  Brier={cal['brier']:.4g}  "
               f"n={cal['n']}")
 
+    ea = doc.get("error_analysis")
+    if isinstance(ea, dict) and "total_errors" in ea:
+        print(f"\nerror analysis: {ea['total_errors']}/{ea['n']} errors "
+              f"across {len(ea['classes'])} classes")
+        for tc in ea["top_confusions"][:3]:
+            print(f"  {tc['true']} → {tc['pred']}: {tc['count']}")
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
@@ -524,8 +642,8 @@ def main():
     ap.add_argument("--exp", help="experiment name")
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--export", help="track.py export JSON instead of run dirs")
-    ap.add_argument("--baseline", required=True, help="baseline run-id[,run-id…]")
-    ap.add_argument("--candidate", required=True, help="candidate run-id[,run-id…]")
+    ap.add_argument("--baseline", help="baseline run-id[,run-id…]")
+    ap.add_argument("--candidate", help="candidate run-id[,run-id…]")
     ap.add_argument("--metric", default=None, help="restrict to one metric key")
     ap.add_argument("--slices", default=None,
                     help="predictions-artifact column to slice by (e.g. group)")
@@ -534,10 +652,26 @@ def main():
     ap.add_argument("--split", default="test", help="held-out split judged (default: test)")
     ap.add_argument("--alpha", type=float, default=0.05, help="significance level (default 0.05)")
     ap.add_argument("--out", default=None, help="output path (default experiments/<exp>/evaluation.json)")
+    ap.add_argument("--check", action="store_true",
+                    help="validate EVALUATION.md against the contract (exit 1 on violation)")
     args = ap.parse_args()
+
+    if args.check:
+        if not args.exp:
+            ap.error("--check requires --exp")
+        expd = os.path.join(os.path.abspath(args.repo_root), "experiments", args.exp)
+        problems = check(expd)
+        if problems:
+            for p in problems:
+                print(f"FAIL: {p}", file=sys.stderr)
+            return 1
+        print(f"OK: EVALUATION.md for '{args.exp}' satisfies the evaluation contract")
+        return 0
 
     if not args.exp and not args.export:
         ap.error("--exp or --export required")
+    if not args.baseline or not args.candidate:
+        ap.error("--baseline and --candidate are required (or use --check)")
 
     doc = build(args)
     if doc is None:
