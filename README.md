@@ -63,8 +63,8 @@ openharness-ml/
 │   ├── ENV.template.md  # /init writes ENV.md from this
 │   └── blocks/          # contracts + templates
 │       ├── gates.md  evidence-bundle.md  loop.md  audit-verdicts.md   (shared, vendored)
-│       ├── reproducibility-contract.md  artifact-contract.md  data-contract.md   (ML-specific)
-│       └── templates/  EXP.md  GATES.md  LOOP.md
+│       ├── reproducibility-contract.md  artifact-contract.md  data-contract.md  evaluation-contract.md   (ML-specific)
+│       └── templates/  EXP.md  GATES.md  LOOP.md  EVALUATION.md
 ├── experiments/         # one dir per experiment (created by /experiment)
 ├── artifacts/           # gitignored, content-addressed heavy outputs
 ├── baselines/           # named baseline runs/metrics

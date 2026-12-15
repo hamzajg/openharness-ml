@@ -34,6 +34,10 @@ DECISIONS = {"advance", "iterate", "escalate", "stop"}
 GATE_STATUSES = {"met", "waived", "failed"}
 VALID_BEFORE = {"frame", "configure", "train", "evaluate", "record", "decide"}
 MAX_EVENTS = 200
+# evaluation.json envelope (normative home: SELF/blocks/evaluation-contract.md;
+# the numbers are filled by skills/evaluate.py).
+EVAL_SCHEMA = "openharness.evaluation/1"
+EVAL_VERDICTS = {"improved", "regressed", "within-noise", "incomparable", "undetermined"}
 
 
 # ---------- parsing helpers ----------
@@ -215,6 +219,42 @@ def frame_ready(expd):
     return True, "EXP.md complete"
 
 
+def evaluation_ready(expd):
+    """True when evaluation.json is a valid, non-stub evaluation record.
+
+    Validates the envelope only — schema, a non-empty baseline/candidate
+    set, and ≥1 comparison carrying a metric and a verdict. `evaluate.py`
+    fills the numbers; `SELF/blocks/evaluation-contract.md` is normative.
+    """
+    path = os.path.join(expd, "evaluation.json")
+    try:
+        with open(path) as f:
+            ev = json.load(f)
+    except FileNotFoundError:
+        return False, "evaluation.json missing"
+    except json.JSONDecodeError as e:
+        return False, f"evaluation.json does not parse: {e}"
+    if not isinstance(ev, dict):
+        return False, "evaluation.json is not a JSON object"
+    if ev.get("schema") != EVAL_SCHEMA:
+        return False, f"evaluation.json schema must be {EVAL_SCHEMA}"
+    if not isinstance(ev.get("experiment"), str) or not ev["experiment"]:
+        return False, "evaluation.json needs an experiment name"
+    for key in ("baseline", "candidates"):
+        v = ev.get(key)
+        if not isinstance(v, list) or not v or not all(isinstance(x, str) and x for x in v):
+            return False, f"evaluation.json {key} must be a non-empty list of run-ids"
+    comps = ev.get("comparisons")
+    if not isinstance(comps, list) or not comps:
+        return False, "evaluation.json comparisons must be a non-empty list"
+    for c in comps:
+        if not isinstance(c, dict) or not c.get("metric"):
+            return False, "each comparison needs a metric"
+        if c.get("verdict") not in EVAL_VERDICTS:
+            return False, f"comparison verdict must be one of {sorted(EVAL_VERDICTS)}"
+    return True, "evaluation.json present and valid"
+
+
 def gate_blockers(state, gates, upto_state):
     """Blocking gates declared Before: <upto_state> (or 'frame') not yet met."""
     blockers = []
@@ -323,6 +363,10 @@ def derive(expd, state, gates, disk_runs, mutate=False):
         # EVALUATION.md must cite every completed run-id (evidence-bundle rule)
         uncited = sorted(r for r in completed_ids if r not in eval_text)
         if os.path.isfile(eval_path) and os.path.getsize(eval_path) > 0 and not uncited:
+            ok, why = evaluation_ready(expd)
+            if not ok:
+                return (f"EVALUATE: {why} — write a valid evaluation.json "
+                        f"(`/eval` produces it)", None)
             return "RECORD: EVALUATION.md cites all runs — register via track.py and `oracle.py record`", "RECORD"
         missing = ", ".join(uncited) if uncited else "EVALUATION.md"
         return f"EVALUATE: cite run(s) {missing} in EVALUATION.md (`compare.py`, `/eval`) — every claim needs a run-id", None

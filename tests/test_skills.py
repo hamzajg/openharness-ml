@@ -220,6 +220,76 @@ class TestFinishGates(unittest.TestCase):
             self.assertEqual(rc, 0, err)
 
 
+class TestEvaluationContract(unittest.TestCase):
+    """EVALUATE→RECORD requires a valid, non-stub evaluation.json (ADR 0002)."""
+
+    def _derive(self, expd):
+        return oracle.derive(
+            str(expd), oracle.load_state(str(expd)),
+            oracle.parse_gates((expd / "GATES.md").read_text()),
+            oracle.scan_runs(str(expd)))
+
+    def _evaluate_state(self, root):
+        expd = make_exp(root)
+        rd = expd / "runs" / "r1"
+        rd.mkdir(parents=True)
+        write(rd / "config.yaml", "a: 1\n")
+        write(rd / "manifest.json", '{"status":"COMPLETE"}')
+        write(expd / "EVALUATION.md", "# E\nr1\n")
+        st = oracle.load_state(str(expd))
+        st["state"] = "EVALUATE"
+        st["gates"]["G1"] = {"status": "met", "evidence": "manual", "updated": "t"}
+        oracle.save_state(str(expd), st)
+        return expd
+
+    def _valid_eval(self):
+        return {
+            "schema": oracle.EVAL_SCHEMA,
+            "experiment": "exp1",
+            "baseline": ["b1"],
+            "candidates": ["r1"],
+            "comparisons": [
+                {"metric": "accuracy", "split": "test", "verdict": "improved"},
+            ],
+        }
+
+    def test_evaluate_blocks_without_evaluation_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._evaluate_state(td)
+            directive, nxt = self._derive(expd)
+            self.assertIsNone(nxt)
+            self.assertIn("evaluation.json", directive)
+
+    def test_evaluate_advances_with_valid_evaluation_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._evaluate_state(td)
+            write(expd / "evaluation.json", json.dumps(self._valid_eval()))
+            directive, nxt = self._derive(expd)
+            self.assertEqual(nxt, "RECORD")
+
+    def test_evaluation_ready_rejects_invalid(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = Path(td) / "experiments" / "exp1"
+            expd.mkdir(parents=True)
+            ok, why = oracle.evaluation_ready(str(expd))
+            self.assertFalse(ok)
+            self.assertIn("missing", why)
+            bad = self._valid_eval()
+            bad["schema"] = "nope"
+            write(expd / "evaluation.json", json.dumps(bad))
+            self.assertIn("schema", oracle.evaluation_ready(str(expd))[1])
+            bad = self._valid_eval()
+            bad["comparisons"] = []
+            write(expd / "evaluation.json", json.dumps(bad))
+            self.assertFalse(oracle.evaluation_ready(str(expd))[0])
+            bad = self._valid_eval()
+            bad["comparisons"][0]["verdict"] = "great"
+            write(expd / "evaluation.json", json.dumps(bad))
+            self.assertFalse(oracle.evaluation_ready(str(expd))[0])
+            write(expd / "evaluation.json", json.dumps(self._valid_eval()))
+            self.assertTrue(oracle.evaluation_ready(str(expd))[0])
+
+
 class TestRunExperiment(unittest.TestCase):
     def test_run_produces_bundle(self):
         with tempfile.TemporaryDirectory() as td:
