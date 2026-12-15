@@ -106,8 +106,14 @@ def summarize(exp):
     audit = read_text(os.path.join(ed, "AUDIT.md")) or ""
     verdict = None
     for line in audit.splitlines():
-        if line.upper().startswith("AUDIT:"):
-            verdict = line.split(":", 1)[1].strip().split()[0] or None
+        stripped = line.strip()
+        if not stripped.upper().startswith("AUDIT:"):
+            continue
+        # a filled verdict is exactly `AUDIT: <verdict>`; the template line
+        # `AUDIT: PASS | CONCERNS | BLOCK` is not a verdict (audit-verdicts.md)
+        rest = stripped.split(":", 1)[1].strip()
+        if rest.upper() in ("PASS", "CONCERNS", "BLOCK"):
+            verdict = rest.upper()
             break
     budget = state.get("budget") or {}
     used = state.get("compute_used") or {}

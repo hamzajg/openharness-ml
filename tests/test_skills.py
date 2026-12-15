@@ -68,6 +68,11 @@ class TestOracleParsing(unittest.TestCase):
         self.assertEqual(gates["G1"]["fields"]["blocking"], "yes")
         self.assertEqual(gates["G2"]["fields"]["blocking"], "no")
 
+    def test_parse_gates_hyphen(self):
+        # a hyphen instead of an em dash must not silently drop the gate
+        gates = oracle.parse_gates("## G1 - Title\n- Before: train\n")
+        self.assertEqual(set(gates), {"G1"})
+
     def test_parse_budget(self):
         md = "## Compute budget\n- Budget: 8 gpu-hours and 20 runs\n"
         b = oracle.parse_budget(md)
@@ -125,6 +130,20 @@ class TestOracleLoop(unittest.TestCase):
                                            {}, oracle.scan_runs(str(expd)))
             self.assertIn("STOP", directive)
 
+    def test_invalid_before_blocks_every_phase(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root, gates=False)
+            write(expd / "GATES.md", "## G1 — bad\n- Before: gates\n- Blocking: yes\n")
+            st = oracle.load_state(str(expd))
+            st["state"] = "GATES"
+            oracle.save_state(str(expd), st)
+            directive, nxt = oracle.derive(
+                str(expd), oracle.load_state(str(expd)),
+                oracle.parse_gates((expd / "GATES.md").read_text()), {})
+            self.assertIn("invalid Before", directive)
+            self.assertIsNone(nxt)
+
     def test_configure_recovers_completed_run(self):
         # Regression: a run that completes while oracle sits in CONFIGURE
         # (recorded out-of-band) must route back through TRAIN→EVALUATE.
@@ -145,6 +164,58 @@ class TestOracleLoop(unittest.TestCase):
                 oracle.scan_runs(str(expd)))
             self.assertEqual(nxt, "TRAIN")
             self.assertIn("r1", directive)
+
+
+class TestFinishGates(unittest.TestCase):
+    """finish must not accept an unfilled audit template or a claimless advance."""
+
+    def _finish(self, expd, outcome):
+        import argparse
+        import contextlib
+        import io
+        args = argparse.Namespace(outcome=outcome)
+        ctx = (str(Path(expd).parent.parent), str(expd), Path(expd).name)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = oracle.cmd_finish(args, ctx)
+        return rc, err.getvalue()
+
+    def test_template_audit_is_not_a_verdict(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "EVALUATION.md", "# E\nrun-1\n")
+            write(expd / "AUDIT.md", "## Findings\n- none\nAUDIT: PASS | CONCERNS | BLOCK\n")
+            st = oracle.load_state(str(expd))
+            st["decision"] = {"outcome": "advance"}
+            st["runs"] = [{"run_id": "run-1", "state": "COMPLETE"}]
+            oracle.save_state(str(expd), st)
+            rc, err = self._finish(expd, "advance")
+            self.assertEqual(rc, 2)
+            self.assertIn("verdict", err)
+
+    def test_advance_requires_verified_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "EVALUATION.md", "# E\nrun-1\n")
+            write(expd / "AUDIT.md", "## Findings\n- ok\nAUDIT: PASS\n")
+            st = oracle.load_state(str(expd))
+            st["decision"] = {"outcome": "advance"}
+            oracle.save_state(str(expd), st)
+            rc, err = self._finish(expd, "advance")
+            self.assertEqual(rc, 2)
+            self.assertIn("VERIFIED", err)
+
+    def test_finish_advance_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "EVALUATION.md", "# E\nrun-1\n")
+            write(expd / "AUDIT.md", "## Findings\n- ok\nAUDIT: PASS\n")
+            st = oracle.load_state(str(expd))
+            st["decision"] = {"outcome": "advance"}
+            st["runs"] = [{"run_id": "run-1", "state": "COMPLETE"}]
+            oracle.save_state(str(expd), st)
+            rc, err = self._finish(expd, "advance")
+            self.assertEqual(rc, 0, err)
 
 
 class TestRunExperiment(unittest.TestCase):
@@ -171,6 +242,26 @@ class TestRunExperiment(unittest.TestCase):
             manifest = json.loads((rd / "manifest.json").read_text())
             # provenance may be incomplete outside a git repo -> UNVERIFIED allowed
             self.assertIn(manifest["status"], ("COMPLETE", "UNVERIFIED"))
+
+    def test_artifact_kind_inferred(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root)
+            rd = expd / "runs" / "r1"
+            rd.mkdir(parents=True)
+            write(rd / "config.yaml", "x: 1\n")
+            art = root / "artifacts" / "checkpoints" / "r1"
+            write(art / "model.safetensors", "weights")
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "run_experiment.py"),
+                 "--exp", "exp1", "--run-id", "r1", "--repo-root", str(root),
+                 "--artifact", str(art),
+                 "--entrypoint", sys.executable, "-c", "print('METRIC accuracy=0.9')"],
+                capture_output=True, text=True, cwd=root)
+            self.assertEqual(rc.returncode, 0, rc.stderr)
+            manifest = json.loads((rd / "manifest.json").read_text())
+            self.assertEqual(manifest["artifacts"][0]["kind"], "checkpoint")
+            self.assertTrue(manifest["artifacts"][0]["resumable"])
 
     def test_missing_exp_fails(self):
         with tempfile.TemporaryDirectory() as td:
@@ -242,6 +333,23 @@ class TestTrackCompareAudit(unittest.TestCase):
             self.assertIn("significance", rc.stdout)
             self.assertNotIn("UNDETERMINED", rc.stdout)
             self.assertRegex(rc.stdout, r"p=\d")
+
+    def test_compare_flags_incomparable_datasets(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root)
+            for rid, acc, dh in (("base", 0.90, "aaa"), ("cand", 0.95, "bbb")):
+                rd = expd / "runs" / rid
+                rd.mkdir(parents=True)
+                write(rd / "metrics.json", json.dumps({"accuracy": acc}))
+                write(rd / "provenance.json", json.dumps(
+                    {"data": {"dataset_refs": [{"name": "d", "sha256": dh}]}}))
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "compare.py"),
+                 "--exp", "exp1", "--repo-root", str(root),
+                 "--baseline", "base", "--candidate", "cand"],
+                capture_output=True, text=True)
+            self.assertIn("INCOMPARABLE", rc.stdout)
 
     def test_data_audit_leakage(self):
         with tempfile.TemporaryDirectory() as td:

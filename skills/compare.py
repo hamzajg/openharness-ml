@@ -43,6 +43,27 @@ def find_run_dir(repo_root, exp, run_id):
     return d if os.path.isdir(d) else None
 
 
+def read_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def dataset_signature(run_dir):
+    """Sorted dataset content hashes from provenance.json, or None.
+
+    Two runs are comparable only if they share a dataset hash
+    (evidence-bundle.md); an absent/empty signature is treated as unknown.
+    """
+    prov = read_json(os.path.join(run_dir, "provenance.json"))
+    refs = (prov.get("data") or {}).get("dataset_refs") or []
+    hashes = sorted(str(r.get("sha256")) for r in refs
+                    if isinstance(r, dict) and r.get("sha256"))
+    return ",".join(hashes) if hashes else None
+
+
 def welch_ttest(a, b):
     """Two-sided Welch t-test, stdlib only. Returns (t, approx_p_via_normal)."""
     na, nb = len(a), len(b)
@@ -78,7 +99,8 @@ def collect_samples(repo_root, exp, export, run_ids):
         if not rd:
             print(f"error: run not found: experiments/{exp_name}/runs/{rid}", file=sys.stderr)
             sys.exit(2)
-        per_run[rid] = {"dir": rd, "metrics": load_run_metrics(rd)}
+        per_run[rid] = {"dir": rd, "metrics": load_run_metrics(rd),
+                        "dataset": dataset_signature(rd)}
     return exp_name, per_run
 
 
@@ -117,6 +139,7 @@ def main():
         baseline_ids[0].endswith(".json") or os.path.isfile(baseline_ids[0]))
 
     per_run = {}   # run_id -> metrics dict
+    dataset_sigs = {}  # run_id -> dataset signature (for comparability checks)
     exp_name = args.exp
 
     if baseline_is_file:
@@ -138,6 +161,7 @@ def main():
         wanted = baseline_ids + [i for g in cand_groups for i in g]
         exp_name, collected = collect_samples(repo_root, exp_name, args.export, wanted)
         per_run = {rid: v["metrics"] for rid, v in collected.items()}
+        dataset_sigs = {rid: v.get("dataset") for rid, v in collected.items()}
 
     missing = [i for i in baseline_ids if i not in per_run]
     if missing:
@@ -157,6 +181,7 @@ def main():
                           file=sys.stderr)
                     return 2
                 per_run[i] = load_run_metrics(rd)
+                dataset_sigs[i] = dataset_signature(rd)
 
     base_runs = [per_run[i] for i in baseline_ids]
 
@@ -169,6 +194,16 @@ def main():
         {k for r in list(per_run.values()) for k in r})
 
     cand_labels = [",".join(g) if len(g) > 1 else g[0] for g in cand_groups]
+
+    # Comparability: a fair comparison needs a shared dataset hash
+    # (evidence-bundle.md). Flag candidate groups whose dataset differs.
+    base_sigs = {dataset_sigs.get(i) for i in baseline_ids} - {None}
+    incomparable = []
+    for g, label in zip(cand_groups, cand_labels):
+        cand_sigs = {dataset_sigs.get(i) for i in g} - {None}
+        if len(base_sigs) == 1 and len(cand_sigs) == 1 and \
+                next(iter(cand_sigs)) != next(iter(base_sigs)):
+            incomparable.append(label)
 
     regressions = []
     print(f"experiment: {exp_name}")
@@ -220,6 +255,12 @@ def main():
         print("significance (Welch t-test, two-sided, normal approx):")
         for key, label, sig in sig_notes:
             print(f"  {key:<28} {label:<20} {sig}")
+        print()
+    if incomparable:
+        print("INCOMPARABLE:")
+        for label in incomparable:
+            print(f"  {label}: dataset hash differs from baseline — "
+                  f"not a valid comparison (evidence-bundle.md)")
         print()
     if regressions:
         print("REGRESSIONS:")

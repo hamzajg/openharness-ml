@@ -119,7 +119,7 @@ export default function ExperimentDetail() {
     let live = true
     const load = () =>
       api
-        .experiment(decodeURIComponent(repo), decodeURIComponent(name))
+        .experiment(repo, name)
         .then((x) => live && setD(x))
         .catch((e) => live && setErr(String(e)))
     load()
