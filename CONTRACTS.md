@@ -56,6 +56,7 @@ deliberately, update the vendored file AND the markers in
 |---|---|---|
 | Reproducibility | `SELF/blocks/reproducibility-contract.md` | owned — every run re-executable from config+provenance; no provenance → UNVERIFIED |
 | Artifacts | `SELF/blocks/artifact-contract.md` | owned — git vs `artifacts/` split, content addressing, retention |
+| Data | `SELF/blocks/data-contract.md` | owned — datasets frozen + content-hashed; split manifest + split hash; leakage checks; unhashed/unpartitioned data → UNVERIFIED |
 
 ## Enforcement map
 
@@ -67,3 +68,4 @@ deliberately, update the vendored file AND the markers in
 | Audit verdicts | `auditor` agent (writes AUDIT.md only) | `oracle.py finish` checks verdict/override |
 | Reproducibility | `skills/env_capture.py` + `run_experiment.py` (UNVERIFIED marking) | `auditor` agent |
 | Artifacts | `run_experiment.py` manifest registration; size limits documented | `auditor` agent (hash re-verify, missing-artifact flags) |
+| Data | `skills/dataset.py` (freeze; split in P1.2) | `auditor` agent (`data_audit.py` content-hash re-verify) |

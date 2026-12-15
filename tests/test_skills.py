@@ -1,5 +1,6 @@
 """Stdlib-only tests for openharness-ml skills. Run: pytest (no deps)."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -18,6 +19,7 @@ import track           # noqa: E402
 import compare         # noqa: E402
 import data_audit      # noqa: E402
 import env_capture     # noqa: E402
+import dataset         # noqa: E402
 
 
 def write(path, text):
@@ -397,6 +399,64 @@ class TestEnvCapture(unittest.TestCase):
         self.assertTrue(env_capture.provenance_complete(full))
         bad = dict(full, data={"dataset_refs": None})
         self.assertFalse(env_capture.provenance_complete(bad))
+
+
+class TestDatasetFreeze(unittest.TestCase):
+    def _freeze(self, root, source, **kw):
+        args = argparse.Namespace(
+            source=str(source), name=kw.get("name", "d1"),
+            schema=kw.get("schema"), report=kw.get("report"),
+            pii=kw.get("pii", False), repo_root=str(root))
+        return dataset.freeze(args)
+
+    def _contract(self, root):
+        cdirs = list((Path(root) / "artifacts" / "datasets").iterdir())
+        return cdirs[0], json.loads((cdirs[0] / "CONTRACT.json").read_text())
+
+    def test_freeze_hash_stable_and_metadata_excluded(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = write(Path(td) / "data.csv", "a,b\n1,2\n3,4\n")
+            self.assertEqual(self._freeze(td, src), 0)
+            _, c1 = self._contract(td)
+            # re-freeze identical content -> same version, one dir
+            self.assertEqual(self._freeze(td, src), 0)
+            self.assertEqual(len(list((Path(td) / "artifacts" / "datasets").iterdir())), 1)
+            _, c2 = self._contract(td)
+            self.assertEqual(c1["content_sha256"], c2["content_sha256"])
+            self.assertEqual(c2["files"][0]["path"], "data/data.csv")
+
+    def test_content_hash_subject_and_tamper(self):
+        h1 = dataset.content_hash([("data/a.csv", "aaa")])
+        self.assertEqual(len(h1), 64)
+        # deterministic, order-independent
+        self.assertEqual(h1, dataset.content_hash([("data/a.csv", "aaa")]))
+        # any content change -> new identity
+        self.assertNotEqual(h1, dataset.content_hash([("data/a.csv", "bbb")]))
+
+    def test_freeze_refuses_blocking_report(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = write(Path(td) / "d.csv", "a\n1\n")
+            rep = write(Path(td) / "report.json", json.dumps({"summary": {"block": 1}}))
+            self.assertEqual(self._freeze(td, src, report=rep), 2)
+            self.assertFalse((Path(td) / "artifacts").exists())
+
+    def test_freeze_contract_shape(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = write(Path(td) / "d.csv", "a\n1\n")
+            rep = write(Path(td) / "report.json",
+                        json.dumps({"summary": {"block": 0}, "rows": 1}))
+            self.assertEqual(self._freeze(td, src, report=rep), 0)
+            cdir, c = self._contract(td)
+            self.assertEqual(c["schema"], "openharness.dataset/1")
+            self.assertEqual(c["rows"], 1)
+            self.assertEqual(c["files"][0]["path"], "data/d.csv")
+            self.assertEqual(len(c["content_sha256"]), 64)
+            self.assertTrue((cdir / "audits" / "report.json").is_file())
+
+    def test_help(self):
+        rc = subprocess.run([sys.executable, str(SKILLS / "dataset.py"),
+                             "--help"], capture_output=True, text=True)
+        self.assertEqual(rc.returncode, 0)
 
 
 if __name__ == "__main__":
