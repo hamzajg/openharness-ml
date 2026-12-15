@@ -21,7 +21,11 @@ whether the delta is meaningful, and what the next config should try.
 
 - `python skills/evaluate.py` — produce/validate `evaluation.json`
   (t-based CIs, Cohen's d, Holm-corrected Welch test, per-slice robustness,
-  calibration, error analysis); `--check` validates `EVALUATION.md`
+  calibration, error analysis); `--check` validates `EVALUATION.md` and the
+  `selection` block it rests on
+- `python skills/selection.py --check` — reconcile a recorded search: K, the
+  correction, and the confirmation against `trials.json` and the `## Search
+  plan`
 - `python skills/compare.py` — quick metric tables, deltas, regression flags
 - `python skills/track.py list|status|export` — query run history
 - `python skills/data_audit.py` — sanity-check data-side explanations
@@ -33,6 +37,10 @@ whether the delta is meaningful, and what the next config should try.
   read-only on evidence.
 - Never declare significance the data doesn't support; with n=1 per side,
   say UNDETERMINED.
+- Never report a *selected* run's selection-split metric as a fresh estimate:
+  read `experiments/<name>/selection.json` and cite the confirmation's number
+  (K > 1); the sweep-best value is a search artefact, not a result
+  (`selection-contract.md` §4).
 - Never introduce a number into `EVALUATION.md` that is absent from
   `evaluation.json` — the record is the source; the prose cites it.
 - Never propose tuning on the test split — proposals respect the

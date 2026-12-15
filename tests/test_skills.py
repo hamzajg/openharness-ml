@@ -467,6 +467,20 @@ class TestSelectionContract(unittest.TestCase):
             self.assertTrue(sel["confirmed"])
             self.assertEqual(selection.validate_selection(str(expd)), [])
 
+    def test_tune_plan_recorded_and_reconciled(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td)  # plan pre-registers 2 trials
+            for rid, v in (("r1", 0.7), ("r2", 0.8), ("r3", 0.9)):
+                self.assertEqual(self._record(expd, rid, v), 0)
+            ledger = json.loads((expd / "trials.json").read_text())
+            self.assertEqual(ledger["planned"], 2)
+            self.assertEqual(len(ledger["trials"]), 3)
+            self.assertEqual(self._finalize(expd, "r3", "rconf"), 0)
+            # overrunning the plan is visible but never blocks the loop
+            self.assertEqual(selection.validate_selection(str(expd)), [])
+            self.assertTrue(any("forking path" in w
+                                for w in selection.plan_warnings(str(expd))))
+
     def test_oracle_confirmation_must_resolve_on_disk(self):
         with tempfile.TemporaryDirectory() as td:
             expd = self._exp(td)
@@ -777,6 +791,24 @@ class TestEvaluate(unittest.TestCase):
                     "## Calibration", "## Error analysis", "## Verdict"]
             self._contract_doc(expd, "\n".join(body) + "\n")
             self.assertEqual(evaluate.check(str(expd)), [])
+
+    def test_check_flags_uncited_selected_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = Path(td) / "experiments" / "exp1"
+            expd.mkdir(parents=True)
+            body = ["# EVAL", "## Comparison", "accuracy b0 c0",
+                    "## Significance", "## Criteria", "## Per-slice",
+                    "## Calibration", "## Error analysis", "## Verdict"]
+            self._contract_doc(expd, "\n".join(body) + "\n")
+            write(expd / "evaluation.json", json.dumps({
+                "schema": "openharness.evaluation/1", "experiment": "exp1",
+                "baseline": ["b0"], "candidates": ["c0"],
+                "comparisons": [{"metric": "accuracy", "verdict": "improved"}],
+                "selection": {"trials": 2, "selected": "rSEL",
+                              "confirmation": ["rCONF"], "confirmed": True}}))
+            problems = evaluate.check(str(expd))
+            self.assertTrue(any("rSEL" in p and "absent" in p for p in problems))
+            self.assertTrue(any("rCONF" in p and "absent" in p for p in problems))
 
     def test_check_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as td:

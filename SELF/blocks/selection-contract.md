@@ -157,5 +157,9 @@ without outlawing it.
   oracle `selection_ready` requires the confirmation to resolve to COMPLETE
   runs; `evaluate.py` cites the record and demotes an unconfirmed selected
   `improved` verdict, reporting the confirmation's estimate. Shipped.
-- **P3.4** — wiring (`/tune`, `/exp-loop`, experiment-analyst, auditor).
-  Pending.
+- **P3.4** — wiring (`/tune` records each point as a trial and pre-registers
+  the plan; `/exp-loop` counts every `iterate` as a trial and runs
+  `selection.py --check` before `advance`; `selection.py --check` reconciles K
+  with the plan as a forking-path warning; `evaluate.py --check` validates the
+  `selection` block and flags a selection run-id absent from `EVALUATION.md`;
+  `experiment-analyst` and `auditor` consume `selection.json`). Shipped.
