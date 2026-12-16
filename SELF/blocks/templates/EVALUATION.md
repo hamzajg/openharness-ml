@@ -45,6 +45,15 @@ Non-inferiority constraints: <<each with verdict, or "none">>
 
 Worst slice: <<name>> · max slice gap vs baseline: <<value>>
 
+## Robustness
+
+*The worst-group guarantee and the shift check from `evaluation.json`
+(`robustness.worst_group`, `shift`), or `not applicable — <reason>`.
+Required when EXP.md declares a `## Robustness` plan (robustness-contract.md).*
+
+- Worst group: <<field=value — delta (CI) — floor — verdict (ok | below-floor | undetermined)>>
+- Shift: <<verdict (shifted | stable) per feature, or not applicable — <reason>>
+
 ## Calibration
 
 *ECE / Brier / reliability bins for probabilistic models, or `not

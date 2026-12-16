@@ -155,4 +155,4 @@ measured, reviewable object.
   block, `not_applicable` + reason when absent). Shipped.
 - **P4.3** — pre-registration, gate, and wiring (oracle `robustness_ready`
   guard, gate `G8`, `evaluate.py --check` robustness validation,
-  `/eval` + experiment-analyst + auditor consume the blocks). Pending.
+  `/eval` + experiment-analyst + auditor consume the blocks). Shipped.

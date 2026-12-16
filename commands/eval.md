@@ -19,15 +19,19 @@ it, and flag regressions.
 4. Produce the checked record `experiments/<name>/evaluation.json`:
    ```
    python skills/evaluate.py --exp <name> --baseline <run-id[,ids]> \
-     --candidate <run-id[,ids]> [--metric <key>] [--slices <field>]
+     --candidate <run-id[,ids]> [--metric <key>] [--slices <field>] \
+     [--shift-reference <cohort-id>] [--shift-features <col[,col]>]
    ```
    Multi-seed groups: pass comma-separated run-ids per side (t-based CIs,
    Cohen's d, and the Holm-corrected Welch test are computed). `--slices`
    names a predictions-artifact column (`kind: predictions`); calibration
    and error analysis are included when the artifact carries probabilities
-   / `y_true`+`y_pred`. Absent an artifact, those sections are recorded
-   `not_applicable` with a reason. Use `compare.py` for a quick table during
-   CONFIGURE/TRAIN; `evaluate.py` produces the recorded artifact.
+   / `y_true`+`y_pred`. `--shift-reference` / `--shift-features`
+   (or the `## Robustness` plan in EXP.md) compare the evaluated cohort to
+   a reference cohort by PSI. Absent an artifact or reference, those
+   sections are recorded `not_applicable` with a reason. Use `compare.py`
+   for a quick table during CONFIGURE/TRAIN; `evaluate.py` produces the
+   recorded artifact.
 5. Write `experiments/<name>/EVALUATION.md` from
    `SELF/blocks/templates/EVALUATION.md`, citing `evaluation.json`:
    - metric table: baseline value, candidate value(s), delta, CI, run-ids
@@ -36,9 +40,13 @@ it, and flag regressions.
      if single-run)
    - per-slice / calibration / error-analysis sections, or `not applicable —
      <reason>`
+   - when EXP.md declares a `## Robustness` plan: a worst-group line
+     (`robustness.worst_group`) and a shift line (`shift`), or
+     `not applicable — <reason>`
    - every number cites a run-id — no orphan claims
 6. Validate: `python skills/evaluate.py --check --exp <name>` — exits 1 on a
-   missing section, an uncited metric/run-id, or a missing EXP.md criterion.
+   missing section, an uncited metric/run-id, a missing EXP.md criterion, or
+   (when a robustness plan is declared) a missing worst-group / shift line.
    Fix EVALUATION.md until it passes.
 7. `oracle.py record` any eval-only runs, then `oracle.py next` → DECIDE.
 
@@ -49,6 +57,13 @@ it, and flag regressions.
   (`oracle.py`); gate `G6` blocks RECORD on its presence.
 - A slice regression beyond tolerance (`robustness.regressed_slices`) fails
   the evaluation even if the aggregate metric improved.
+- A declared `## Robustness` plan must be recorded: DECIDE→advance requires
+  a `worst_group` verdict and a `shift` block — or an explicit
+  `not_applicable` reason; gate `G8` blocks DECIDE on it
+  (`robustness-contract.md`).
+- A worst group below its pre-registered floor (`worst_group.verdict:
+  below-floor`) or a materially shifted cohort (`shift.verdict: shifted`) is
+  a CONCERNS/BLOCK, not a clean pass — even when the aggregate improved.
 - A REGRESSION flag from compare.py must appear in EVALUATION.md and feed
   the DECIDE outcome (usually `iterate`).
 - Regressions vs non-inferiority constraints in EXP.md count as failure

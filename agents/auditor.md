@@ -69,6 +69,25 @@ K > 1 in `selection.json`:
   cites the search, and no `improved` verdict rests on an unconfirmed,
   uncorrected selected candidate.
 
+## Robustness check
+
+Before PASS on any result whose EXP.md declares a `## Robustness` plan
+(`robustness-contract.md`):
+
+- DECIDE→advance is refused without a recorded `robustness.worst_group`
+  verdict and a `shift` block (or a `not_applicable` reason); gate `G8`
+  blocks it.
+- The recorded worst-group `floor` reconciles with the run: it equals the
+  floor pre-registered in `EXP.md ## Robustness`, and a `below-floor` verdict
+  is surfaced in `EVALUATION.md` and the DECIDE outcome — never buried.
+- Every group carries a bootstrap interval; a group below
+  `--bootstrap-min-samples` is `undetermined`, never silently called
+  `ok`/`regressed` on a bare mean.
+- The reference cohort's dataset signature matches the evaluated run's
+  (`compare.py`); a mismatch is INCOMPARABLE, not a robustness claim.
+- A `shift.verdict: shifted` is surfaced as a CONCERN — the aggregate was
+  measured on a materially different distribution than the reference.
+
 ## Data-contract check
 
 Before PASS on any claim-bearing run, confirm its data clause
