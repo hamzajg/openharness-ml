@@ -54,6 +54,14 @@ Required when EXP.md declares a `## Robustness` plan (robustness-contract.md).*
 - Worst group: <<field=value — delta (CI) — floor — verdict (ok | below-floor | undetermined)>>
 - Shift: <<verdict (shifted | stable) per feature, or not applicable — <reason>>
 
+## Reproducibility
+
+*The reproduction verdict from `reproduction.json`, or `not applicable —
+<reason>`. Required when EXP.md declares a `## Reproducibility` plan with
+`Reproduce: yes` (reproducibility-contract.md).*
+
+- Reproduction: <<verdict (reproduced | deviated | incomparable) — repro run-id → original run-id — tolerance>>
+
 ## Calibration
 
 *ECE / Brier / reliability bins for probabilistic models, or `not

@@ -43,10 +43,14 @@ it, and flag regressions.
    - when EXP.md declares a `## Robustness` plan: a worst-group line
      (`robustness.worst_group`) and a shift line (`shift`), or
      `not applicable — <reason>`
+   - when EXP.md declares a `Reproduce: yes` plan: the reproduction verdict
+     from `runs/<repro-id>/reproduction.json` (reproduced | deviated |
+     incomparable), or `not applicable — <reason>`
    - every number cites a run-id — no orphan claims
 6. Validate: `python skills/evaluate.py --check --exp <name>` — exits 1 on a
    missing section, an uncited metric/run-id, a missing EXP.md criterion, or
-   (when a robustness plan is declared) a missing worst-group / shift line.
+   (when a robustness plan is declared) a missing worst-group / shift line,
+   (when a reproduction plan is declared) a missing reproduction line.
    Fix EVALUATION.md until it passes.
 7. `oracle.py record` any eval-only runs, then `oracle.py next` → DECIDE.
 
@@ -64,6 +68,11 @@ it, and flag regressions.
 - A worst group below its pre-registered floor (`worst_group.verdict:
   below-floor`) or a materially shifted cohort (`shift.verdict: shifted`) is
   a CONCERNS/BLOCK, not a clean pass — even when the aggregate improved.
+- A declared `Reproduce: yes` plan must be recorded: DECIDE→advance requires
+  a `reproduction.json` with `verdict: reproduced` — or an explicit
+  `not_applicable` reason; gate `G9` blocks DECIDE on it
+  (`reproducibility-contract.md`). A `deviated` or `incomparable`
+  reproduction invalidates the run's claims — escalate, do not advance.
 - A REGRESSION flag from compare.py must appear in EVALUATION.md and feed
   the DECIDE outcome (usually `iterate`).
 - Regressions vs non-inferiority constraints in EXP.md count as failure

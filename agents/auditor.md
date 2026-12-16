@@ -28,6 +28,9 @@ BLOCK` in `experiments/<exp>/AUDIT.md`.
 - `python skills/selection.py --check` — reconcile the recorded search
   (K, the correction, the confirmation) against `trials.json` and the
   `## Search plan`
+- `python skills/reproduce.py --exp <name> --run <repro-id> --of <orig-id>` —
+  re-derive the reproduction identity and re-check the verdict/tolerance
+  against `EXP.md`
 - `python skills/compare.py` — re-run significance/regression checks
 - `python skills/data_audit.py` — re-check leakage/balance claims
 - `python skills/data_audit.py --dataset <content-sha>` — data-contract
@@ -87,6 +90,27 @@ Before PASS on any result whose EXP.md declares a `## Robustness` plan
   (`compare.py`); a mismatch is INCOMPARABLE, not a robustness claim.
 - A `shift.verdict: shifted` is surfaced as a CONCERN — the aggregate was
   measured on a materially different distribution than the reference.
+
+## Reproducibility check
+
+Before PASS on any result whose EXP.md declares `## Reproducibility` with
+`Reproduce: yes` (`reproducibility-contract.md`):
+
+- DECIDE→advance is refused without a `reproduction.json` whose `verdict` is
+  `reproduced` (or an explicit `not_applicable` reason); gate `G9` blocks it.
+- Re-derive the reproduction identity by hand from both runs'
+  `provenance.json` and confirm the recorded `identity_match` /
+  `identity_diff` is accurate — a mismatch is `incomparable`, never a
+  silent comparison.
+- Re-hash the environments: a differing `environment.environment_hash`
+  between the original and the reproduction is environment drift, and must
+  be surfaced, not swallowed by a metric comparison.
+- The recorded `tolerance` reconciles with the commitment in
+  `EXP.md ## Reproducibility` (or the `nondeterminism_tolerance` under
+  Success criteria, else exact); a tolerance that appears only after the
+  fact is invalid.
+- A `deviated` or `incomparable` verdict invalidates the original run's
+  claims until reconciled — CONCERNS/BLOCK, never PASS.
 
 ## Data-contract check
 
