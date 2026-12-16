@@ -25,7 +25,6 @@ deterministic, no network.
 import argparse
 import json
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -65,43 +64,6 @@ def exp_dir(args):
     return (root, d, args.exp), None
 
 
-def _budget_section(exp_md):
-    m = re.search(r"##\s+Compute budget(.*?)(?=\n##\s|\Z)", exp_md, re.DOTALL)
-    return m.group(1) if m else ""
-
-
-def _unit_key(unit):
-    return "runs" if unit.startswith("run") or unit.startswith("iter") else unit.replace("_", "-")
-
-
-def parse_estimate(exp_md):
-    """The declared `Estimated cost per run` -> {unit: amount} or {} (ADR 0006 §5)."""
-    body = _budget_section(exp_md)
-    m = re.search(r"Est(?:imated)?\s+cost\s+per\s+run\s*:\s*([^\n]+)", body, re.IGNORECASE)
-    if not m:
-        return {}
-    text = m.group(1).lower()
-    if "<<" in text or ">>" in text:
-        return {}
-    est = {}
-    for amount, unit in re.findall(
-            r"(\d+(?:\.\d+)?)\s*(gpu-hours|cpu-hours|gpu_hours|cpu_hours|runs?|iterations?)",
-            text):
-        est[_unit_key(unit)] = float(amount)
-    return est
-
-
-def parse_waiver(exp_md):
-    """A recorded `Waiver:` reason, or None (placeholders/none excluded)."""
-    m = re.search(r"(?im)^-\s*Waiver\s*:\s*(.+)$", _budget_section(exp_md))
-    if not m:
-        return None
-    val = m.group(1).strip()
-    if not val or "<<" in val or ">>" in val or val.lower() in ("none", "n/a"):
-        return None
-    return val
-
-
 def derive_ledger(expd):
     """The compute ledger derived from the recorded runs' cost.json (ADR 0006 §3).
 
@@ -129,8 +91,8 @@ def reconcile(expd, name):
     exp_md = read_text(os.path.join(expd, "EXP.md"))
     budget = oracle.parse_budget(exp_md) or {}
     spent = derive_ledger(expd)
-    estimate = parse_estimate(exp_md)
-    waiver = parse_waiver(exp_md)
+    estimate = oracle.parse_estimate(exp_md)
+    waiver = oracle.parse_waiver(exp_md)
 
     remaining = {}
     for u in spent:

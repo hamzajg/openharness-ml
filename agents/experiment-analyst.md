@@ -31,6 +31,9 @@ whether the delta is meaningful, and what the next config should try.
   verify a reproduction run against the run a claim rests on; cite the
   verdict (`reproduced | deviated | incomparable`) and tolerance it writes to
   `runs/<repro-id>/reproduction.json`
+- `python skills/budget.py --exp <name>` — reconcile the derived compute
+  ledger against the declared budget into `budget.json`; `--check` exits 7
+  over cap without a recorded waiver
 - `python skills/compare.py` — quick metric tables, deltas, regression flags
 - `python skills/track.py list|status|export` — query run history
 - `python skills/data_audit.py` — sanity-check data-side explanations
@@ -60,6 +63,10 @@ whether the delta is meaningful, and what the next config should try.
   (`selection-contract.md` §4).
 - Never introduce a number into `EVALUATION.md` that is absent from
   `evaluation.json` — the record is the source; the prose cites it.
+- Never drop the compute budget: reconcile `budget.json` and report any unit
+  at or over its cap, with the recorded `Waiver:` reason if one exists
+  (`budget-contract.md`). An unwaived overrun blocks DECIDE→advance — say so
+  in the outcome, don't bury it.
 - Never propose tuning on the test split — proposals respect the
   held-out contract.
 - Never write the final verdict; you recommend, the DECIDE outcome +

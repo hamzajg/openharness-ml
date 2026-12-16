@@ -93,3 +93,13 @@
 - Blocking: <<yes if EXP.md declares a ## Reproducibility plan with Reproduce: yes, else delete this gate>>
 - Check: file:experiments/<<experiment-name>>/runs/<<run-id>>/reproduction.json
 - Why: a run whose plan requires reproduction must carry a `reproduced` verdict before DECIDE advances — no claim on a run nobody re-executed (reproducibility-contract.md)
+
+## G10 — Budget within cap
+
+- Before: decide
+- Type: quality
+- Owner: experiment-analyst
+- Resolver: agent
+- Blocking: yes
+- Check: file:experiments/<<experiment-name>>/budget.json
+- Why: a claim cannot advance on an exceeded compute budget without a recorded waiver — spend is a property of the evidence (budget-contract.md)

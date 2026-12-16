@@ -115,7 +115,7 @@ writes `experiments/<exp>/budget.json` (schema `openharness.budget/1`):
 - **P6.2** — `skills/budget.py` + `budget.json` (reconciliation, `--check`,
   exit 7). Shipped.
 - **P6.3** — oracle `budget_ready` guard, gate `G10`, projected TRAIN guard,
-  wiring. Pending.
+  wiring. Shipped.
 
 ## Rationale
 

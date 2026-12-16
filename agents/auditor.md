@@ -31,6 +31,9 @@ BLOCK` in `experiments/<exp>/AUDIT.md`.
 - `python skills/reproduce.py --exp <name> --run <repro-id> --of <orig-id>` —
   re-derive the reproduction identity and re-check the verdict/tolerance
   against `EXP.md`
+- `python skills/budget.py --exp <name> --check` — re-derive the compute
+  ledger from the runs' `cost.json` and reconcile it against the declared
+  budget; a FAIL is CONCERNS/BLOCK
 - `python skills/compare.py` — re-run significance/regression checks
 - `python skills/data_audit.py` — re-check leakage/balance claims
 - `python skills/data_audit.py --dataset <content-sha>` — data-contract
@@ -111,6 +114,22 @@ Before PASS on any result whose EXP.md declares `## Reproducibility` with
   fact is invalid.
 - A `deviated` or `incomparable` verdict invalidates the original run's
   claims until reconciled — CONCERNS/BLOCK, never PASS.
+
+## Budget check
+
+Before PASS on any result, machine-check the "Budget honesty" rule
+(`audit-verdicts.md` §6, `budget-contract.md`):
+
+- Re-derive the ledger by hand from the runs' `cost.json` and confirm the
+  recorded `budget.json` `spent` matches — a `cost.json` edited after the
+  fact is a contract violation, and the derived ledger is the evidence.
+- `budget.py --check --exp <name>` exits 0; a unit at or over its cap without
+  a recorded `Waiver:` is a BLOCK (DECIDE→advance is refused, gate `G10`
+  blocks it).
+- A recorded waiver makes the overrun a fact, not a clean pass — confirm it
+  is surfaced in `EVALUATION.md` and the DECIDE outcome.
+- The reconciliation is not stale: `budget.json` reflects every recorded run
+  (a run recorded after the last reconcile invalidates it).
 
 ## Data-contract check
 
