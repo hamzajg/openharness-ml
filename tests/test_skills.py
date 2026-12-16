@@ -348,6 +348,122 @@ class TestBudgetReconcile(unittest.TestCase):
             self.assertEqual(rc.returncode, 2)
 
 
+class TestBudgetGuard(unittest.TestCase):
+    """An over-budget ledger must be waived before DECIDE advances (ADR 0006 P6.3)."""
+
+    def _ctx(self, expd):
+        return (str(Path(expd).parent.parent), str(expd), Path(expd).name)
+
+    def _cost(self, expd, rid, units):
+        rd = Path(expd) / "runs" / rid
+        rd.mkdir(parents=True, exist_ok=True)
+        write(rd / "cost.json", json.dumps({
+            "schema": oracle.COST_SCHEMA, "run_id": rid,
+            "units": dict(units, runs=1), "report": "reported"}))
+
+    def _record(self, expd, rid):
+        st = oracle.load_state(str(expd))
+        st["runs"].append({"run_id": rid, "state": "COMPLETE"})
+        st["compute_used"] = oracle.derive_ledger(str(expd), st)
+        oracle.save_state(str(expd), st)
+
+    def _exp_with_budget(self, td, budget, extra=""):
+        expd = make_exp(td)
+        write(expd / "EXP.md", "# EXP — exp1\n## Hypothesis\nx\n"
+              f"## Compute budget\n- Budget: {budget}\n{extra}")
+        return expd
+
+    def test_budget_ready_noop_without_declared_budget(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "EXP.md", "# EXP — exp1\n## Hypothesis\nx\n")
+            ok, _ = oracle.budget_ready(str(expd), oracle.load_state(str(expd)))
+            self.assertTrue(ok)
+
+    def test_budget_ready_refuses_over_unwaived(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_budget(td, "2 gpu-hours")
+            self._cost(expd, "r1", {"gpu-hours": 3.0})
+            self._record(expd, "r1")
+            ok, why = oracle.budget_ready(str(expd), oracle.load_state(str(expd)))
+            self.assertFalse(ok)
+            self.assertIn("waiver", why)
+
+    def test_budget_ready_accepts_recorded_waiver(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_budget(td, "2 gpu-hours",
+                                         extra="- Waiver: grant extension approved\n")
+            self._cost(expd, "r1", {"gpu-hours": 3.0})
+            self._record(expd, "r1")
+            ok, why = oracle.budget_ready(str(expd), oracle.load_state(str(expd)))
+            self.assertTrue(ok, why)
+
+    def test_decide_advance_refused_when_over_budget_unwaived(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_budget(td, "2 gpu-hours")
+            self._cost(expd, "r1", {"gpu-hours": 3.0})
+            self._record(expd, "r1")
+            args = argparse.Namespace(outcome="advance", note="x")
+            self.assertEqual(oracle.cmd_decide(args, self._ctx(expd)), 2)
+
+    def test_decide_advance_ok_with_recorded_waiver(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_budget(td, "2 gpu-hours",
+                                         extra="- Waiver: grant extension approved\n")
+            self._cost(expd, "r1", {"gpu-hours": 3.0})
+            self._record(expd, "r1")
+            args = argparse.Namespace(outcome="advance", note="x")
+            self.assertEqual(oracle.cmd_decide(args, self._ctx(expd)), 0)
+
+    def test_within_budget_loop_is_unaffected(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_budget(td, "10 runs")
+            self._cost(expd, "r1", {})
+            self._record(expd, "r1")
+            ok, why = oracle.budget_ready(str(expd), oracle.load_state(str(expd)))
+            self.assertTrue(ok, why)
+            args = argparse.Namespace(outcome="advance", note="x")
+            self.assertEqual(oracle.cmd_decide(args, self._ctx(expd)), 0)
+
+    def test_projected_overrun_blocks_train(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_budget(td, "10 gpu-hours",
+                                         extra="- Estimated cost per run: 2 gpu-hours\n")
+            st = oracle.load_state(str(expd))
+            st["state"] = "CONFIGURE"
+            st["budget"] = {"gpu-hours": 10.0}
+            st["compute_used"] = {"runs": 1.0, "gpu-hours": 9.0, "cpu-hours": 0.0}
+            oracle.save_state(str(expd), st)
+            directive, nxt = oracle.derive(
+                str(expd), oracle.load_state(str(expd)),
+                oracle.parse_gates((expd / "GATES.md").read_text()),
+                oracle.scan_runs(str(expd)))
+            self.assertIn("STOP", directive)
+            self.assertIn("exceeded", directive)
+            self.assertIsNone(nxt)
+
+    def test_g10_blocks_decide(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "GATES.md", "# GATES\n"
+                  "## G10 — Budget within cap\n"
+                  "- Before: decide\n- Type: artifact\n- Blocking: yes\n"
+                  "- Check: file:experiments/exp1/budget.json\n")
+            st = oracle.load_state(str(expd))
+            st["state"] = "RECORD"
+            oracle.save_state(str(expd), st)
+            gates = oracle.parse_gates((expd / "GATES.md").read_text())
+            directive, nxt = oracle.derive(str(expd), oracle.load_state(str(expd)),
+                                           gates, oracle.scan_runs(str(expd)))
+            self.assertIsNone(nxt)
+            self.assertIn("G10", directive)
+            st = oracle.load_state(str(expd))
+            st["gates"]["G10"] = {"status": "met", "evidence": "x", "updated": "t"}
+            directive, nxt = oracle.derive(str(expd), st, gates,
+                                           oracle.scan_runs(str(expd)))
+            self.assertEqual(nxt, "DECIDE")
+
+
 class TestFinishGates(unittest.TestCase):
     """finish must not accept an unfilled audit template or a claimless advance."""
 

@@ -79,6 +79,7 @@ records the gap.*
 underestimating wastes a blocked loop, overestimating invites waste.*
 
 - Budget: <<e.g. 8 gpu-hours | 20 runs | both>>
+- Waiver: <<reason — the only way an overrun may stand; leave blank otherwise>>
 - Used so far: <<oracle tracks this — do not hand-edit>>
 - Estimated cost per run: <<...>>
 

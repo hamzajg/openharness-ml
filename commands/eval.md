@@ -51,7 +51,10 @@ it, and flag regressions.
    missing section, an uncited metric/run-id, a missing EXP.md criterion, or
    (when a robustness plan is declared) a missing worst-group / shift line,
    (when a reproduction plan is declared) a missing reproduction line.
-   Fix EVALUATION.md until it passes.
+   Fix EVALUATION.md until it passes. Reconcile the compute ledger:
+   `python skills/budget.py --exp <name>` writes `budget.json`, and
+   `python skills/budget.py --exp <name> --check` exits 7 when spend is over
+   cap without a recorded `Waiver:`, or the record is stale.
 7. `oracle.py record` any eval-only runs, then `oracle.py next` → DECIDE.
 
 ## Rules
@@ -75,5 +78,10 @@ it, and flag regressions.
   reproduction invalidates the run's claims — escalate, do not advance.
 - A REGRESSION flag from compare.py must appear in EVALUATION.md and feed
   the DECIDE outcome (usually `iterate`).
+- Spend must reconcile with the evidence: `budget.py --check` exits 7 when a
+  declared unit is at or over its cap without a recorded `Waiver:` — DECIDE→
+  advance is refused and gate `G10` blocks it (`budget-contract.md`). A
+  recorded waiver makes the overrun a fact, not a pass — surface it in
+  EVALUATION.md.
 - Regressions vs non-inferiority constraints in EXP.md count as failure
   even if the primary metric improved.

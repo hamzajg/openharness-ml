@@ -34,3 +34,8 @@ hand — so every run carries provenance.
 - Never edit GATES.md, EXP.md success criteria, LOOP.*, or EVALUATION.md.
 - Never claim an improvement; that is the analyst's/auditor's job.
 - Never spend compute the oracle hasn't authorized (budget line + gates).
+- Never start a run the budget projects over the cap: when `EXP.md` declares
+  an `Estimated cost per run`, the oracle stops TRAIN if `spent + estimate`
+  would exceed the cap — do not route around it; record the cost of every
+  run with `oracle.py record --cost='{...}'` so the ledger stays true
+  (`budget-contract.md`).

@@ -28,14 +28,16 @@ budget, acting on each directive until DECIDE/finish.
    - `DECIDE` → choose outcome from evidence:
      - `advance` — all success criteria met by VERIFIED runs; run
        `selection.py --exp <name> --check` first (a recorded search must
-       reconcile with the plan), then the oracle's own `selection.json` guard
-       applies.
+       reconcile with the plan), and
+       `budget.py --exp <name> --check` (spend within cap, or waived), then
+       the oracle's own `selection.json`/budget guards apply.
      - `iterate` — unmet but budget remains; propose next config. Each
        `iterate` is an **additional trial**: record it with
        `selection.py --exp <name> --record --run <id> --source loop`
        (`selection-contract.md` §1).
      - `escalate` — contradictory results, UNVERIFIED claims, auditor BLOCK
-     - `stop` — budget exhausted or criteria unreachable
+     - `stop` — budget exhausted or criteria unreachable (reconcile with
+       `python skills/budget.py --exp <name>`)
 3. Stop conditions: `finish` preconditions met → run auditor (`auditor`
    agent writes AUDIT.md) → `oracle.py finish`. Or `STOP`/`BLOCKED`
    directives → hand back to the human with the loop note.

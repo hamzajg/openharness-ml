@@ -110,21 +110,55 @@ def parse_gates(gates_md):
     return gates
 
 
+def _budget_section(exp_md):
+    """The text of `## Compute budget`, or '' (budget-contract.md)."""
+    m = re.search(r"##\s+Compute budget(.*?)(?=\n##\s|\Z)", exp_md, re.DOTALL)
+    return m.group(1) if m else ""
+
+
+_UNIT_RE = (r"(\d+(?:\.\d+)?)\s*"
+            r"(gpu-hours|cpu-hours|gpu_hours|cpu_hours|runs?|iterations?)")
+
+
+def _unit_key(unit):
+    return ("runs" if unit.startswith("run") or unit.startswith("iter")
+            else unit.replace("_", "-"))
+
+
+def _unit_pairs(text):
+    """`<amount> <unit>` pairs in `text` -> {canonical-unit: amount}."""
+    return {_unit_key(u): float(a) for a, u in re.findall(_UNIT_RE, text)}
+
+
 def parse_budget(exp_md):
     """Extract compute budget from EXP.md -> {unit: amount} or None."""
-    m = re.search(r"##\s+Compute budget(.*?)(?=\n##\s|\Z)", exp_md, re.DOTALL)
-    if not m:
-        return None
-    section = m.group(1)
-    bm = re.search(r"-?\s*Budget:\s*([^\n]+)", section)
+    bm = re.search(r"-?\s*Budget:\s*([^\n]+)", _budget_section(exp_md))
     if not bm:
         return None
-    text = bm.group(1).lower()
-    budget = {}
-    for amount, unit in re.findall(r"(\d+(?:\.\d+)?)\s*(gpu-hours|cpu-hours|gpu_hours|cpu_hours|runs?|iterations?)", text):
-        key = "runs" if unit.startswith("run") or unit.startswith("iter") else unit.replace("_", "-")
-        budget[key] = float(amount)
-    return budget or None
+    return _unit_pairs(bm.group(1).lower()) or None
+
+
+def parse_estimate(exp_md):
+    """The `Estimated cost per run` -> {unit: amount} or {} (ADR 0006 §5)."""
+    m = re.search(r"Est(?:imated)?\s+cost\s+per\s+run\s*:\s*([^\n]+)",
+                  _budget_section(exp_md), re.IGNORECASE)
+    if not m:
+        return {}
+    text = m.group(1).lower()
+    if "<<" in text or ">>" in text:
+        return {}
+    return _unit_pairs(text)
+
+
+def parse_waiver(exp_md):
+    """A recorded `Waiver:` reason in ## Compute budget, or None (ADR 0006 §5)."""
+    m = re.search(r"(?im)^-\s*Waiver\s*:\s*(.+)$", _budget_section(exp_md))
+    if not m:
+        return None
+    val = m.group(1).strip()
+    if not val or "<<" in val or ">>" in val or val.lower() in ("none", "n/a"):
+        return None
+    return val
 
 
 def validate_cost(reported):
@@ -510,6 +544,28 @@ def reproducibility_ready(expd):
                    "'reproduced' verdict is required (reproducibility-contract.md)")
 
 
+def budget_ready(expd, state):
+    """False when a declared unit is at/over its cap and no waiver is recorded.
+
+    The ledger is re-derived from the recorded runs' `cost.json` (one source of
+    truth); a `Waiver:` reason in `EXP.md ## Compute budget` makes an overrun a
+    recorded fact, so the guard passes (budget-contract.md, ADR 0006 §5). Absent
+    a declared budget the guard is a no-op.
+    """
+    budget = parse_budget(read_text(os.path.join(expd, "EXP.md"))) or {}
+    if not budget:
+        return True, "no compute budget declared"
+    spent = derive_ledger(expd, state)
+    over = sorted(u for u, cap in budget.items() if cap and spent.get(u, 0.0) >= cap)
+    if not over:
+        return True, "compute budget within cap"
+    waiver = parse_waiver(read_text(os.path.join(expd, "EXP.md")))
+    if waiver:
+        return True, f"over budget ({', '.join(over)}) with a recorded waiver"
+    return False, (f"compute budget exceeded ({', '.join(over)}) with no recorded "
+                   "waiver (budget-contract.md)")
+
+
 def gate_blockers(state, gates, upto_state):
     """Blocking gates declared Before: <upto_state> (or 'frame') not yet met."""
     blockers = []
@@ -531,11 +587,23 @@ def gate_blockers(state, gates, upto_state):
     return blockers
 
 
-def budget_exceeded(state):
+def budget_exceeded(state, estimate=None):
+    """The unit at or over its cap — projected by `estimate` when declared.
+
+    Absent an estimate the hard-stop stands (`used >= limit`); with a declared
+    `Estimated cost per run` the guard tightens to `used + estimate > limit`,
+    so a single run projected to blow the cap is not started (ADR 0006 §5).
+    """
     budget = state.get("budget") or {}
     used = state.get("compute_used", {})
     for unit, limit in budget.items():
-        if limit and used.get(unit, 0) >= limit:
+        if not limit:
+            continue
+        spent = used.get(unit, 0)
+        if estimate:
+            if spent + estimate.get(unit, 0) > limit:
+                return unit
+        elif spent >= limit:
             return unit
     return None
 
@@ -572,9 +640,9 @@ def derive(expd, state, gates, disk_runs, mutate=False):
         blockers = gate_blockers(state, gates, "train")
         if blockers:
             return "GATE: " + "; ".join(f"{g} ({t})" for g, t in blockers) + " — resolve before spending compute", None
-        exceeded = budget_exceeded(state)
+        exceeded = budget_exceeded(state, parse_estimate(read_text(os.path.join(expd, "EXP.md"))))
         if exceeded:
-            return f"STOP: compute budget exhausted ({exceeded}) — record `decide --outcome=stop` or raise budget in EXP.md", None
+            return f"STOP: compute budget would be exceeded ({exceeded}) — record `decide --outcome=stop` or raise budget in EXP.md", None
         configured = [r for r, d in disk_runs.items() if d["configured"] and not d["completed"]]
         peak = [r for r, d in disk_runs.items()
                 if d["completed"] and r not in state.get("evaluated", [])]
@@ -599,9 +667,9 @@ def derive(expd, state, gates, disk_runs, mutate=False):
             return f"EVALUATE: run {r} finished{warn} — compare vs baseline, write EVALUATION.md", "EVALUATE"
         pending = [r for r, d in disk_runs.items() if d["configured"] and not d["completed"]]
         if pending:
-            exceeded = budget_exceeded(state)
+            exceeded = budget_exceeded(state, parse_estimate(read_text(os.path.join(expd, "EXP.md"))))
             if exceeded:
-                return f"STOP: compute budget exhausted ({exceeded})", None
+                return f"STOP: compute budget would be exceeded ({exceeded})", None
             blockers = gate_blockers(state, gates, "train")
             if blockers:
                 return "GATE: " + "; ".join(f"{g} ({t})" for g, t in blockers) + " — resolve before spending compute", None
@@ -824,6 +892,11 @@ def cmd_decide(args, ctx):
             print(f"error: advance requires the declared reproduction "
                   f"recorded ({why}) — reproducibility-contract.md", file=sys.stderr)
             return 2
+        ok, why = budget_ready(expd, state)
+        if not ok:
+            print(f"error: advance requires the compute budget within cap ({why}) "
+                  "— budget-contract.md", file=sys.stderr)
+            return 2
     state["decision"] = {"outcome": args.outcome, "note": args.note, "updated": utcnow()}
     event(state, f"decide: {args.outcome} — {args.note}")
     save_state(expd, state)
@@ -923,6 +996,10 @@ def cmd_finish(args, ctx):
         if not ok:
             problems.append(f"advance requires the declared reproduction "
                             f"recorded ({why}) — reproducibility-contract.md")
+        ok, why = budget_ready(expd, state)
+        if not ok:
+            problems.append(f"advance requires the compute budget within cap "
+                            f"({why}) — budget-contract.md")
     if problems:
         for p in problems:
             print(f"cannot finish: {p}", file=sys.stderr)
