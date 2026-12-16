@@ -18,12 +18,23 @@ pre-registered floor, and a covariate-shift check against a reference cohort.
 ## Artifacts
 
 - **`experiments/<name>/evaluation.json`** — gains a `robustness.worst_group`
-  object and (P4.2) a top-level `shift` block, alongside the existing
+  object and a top-level `shift` block, alongside the existing
   `slices` / `robustness`.
-- **`artifacts/cohorts/<cohort-id>/cohort.json`** *(optional, P4.2)* — a
+- **`artifacts/cohorts/<cohort-id>/cohort.json`** *(optional)* — a
   per-sample **cohort artifact** (`kind: cohort`): the reference distribution
   a claim is compared against. Registerable, hashed, referenced by id — the
-  same two-tier rule as every other artifact (`artifact-contract.md`).
+  same two-tier rule as every other artifact (`artifact-contract.md`):
+
+  ```jsonc
+  {
+    "schema": "openharness.cohort/1",
+    "cohort": "cohort-train-2026-11",
+    "dataset": "<compare.py dataset signature of the reference run>",
+    "records": [
+      {"key": "s0001", "features": {"region": "EU", "tenure": 4.2}}
+    ]
+  }
+  ```
 
 Absence is a recorded fact, never a silent gap: an experiment with no
 predictions artifact reports `slices`/`worst_group` `not_applicable`; an
@@ -51,7 +62,7 @@ Each `slices` row carries a bootstrap `ci` on its delta and a `verdict`
 `within-tolerance`; `undetermined` when the group is too small — below
 `--bootstrap-min-samples`, default 20).
 
-## `shift` (P4.2)
+## `shift`
 
 ```jsonc
 "shift": {
@@ -82,14 +93,14 @@ bound. Its `floor` comes from `EXP.md` `## Robustness`, authored **before**
 the run. `verdict` is `below-floor` when that bound is under the floor;
 `ok` when it clears it or no floor was stated (recorded, but not gated).
 
-### 3. The cohort is checked (P4.2)
+### 3. The cohort is checked
 
 When a reference cohort is declared, `evaluate.py` compares the evaluation
-cohort's covariate distribution to it, per declared feature, by the
-population stability index (PSI). A feature is `shifted` beyond
-`--shift-threshold` (default 0.25); the block's `verdict` is `shifted` if any
-feature is. The reference cohort's dataset signature must match the evaluated
-run's (`compare.py`).
+cohort's (the evaluated run's cohort or predictions artifact) covariate
+distribution to it, per declared feature, by the population stability index
+(PSI). A feature is `shifted` beyond `--shift-threshold` (default 0.25); the
+block's `verdict` is `shifted` if any feature is. The reference cohort's
+dataset signature must match the evaluated run's (`compare.py`).
 
 ### 4. The robustness plan is pre-registered (P4.1/P4.3)
 
@@ -141,7 +152,7 @@ measured, reviewable object.
   `robustness.verdict` vocabulary). Shipped.
 - **P4.2** — cohort artifact + shift detection (`kind: cohort`,
   `evaluate.py --shift-reference` / `--shift-features` PSI, the `shift`
-  block, `not_applicable` + reason when absent). Pending.
+  block, `not_applicable` + reason when absent). Shipped.
 - **P4.3** — pre-registration, gate, and wiring (oracle `robustness_ready`
   guard, gate `G8`, `evaluate.py --check` robustness validation,
   `/eval` + experiment-analyst + auditor consume the blocks). Pending.

@@ -67,6 +67,11 @@ is absent from it.
                     "floor": -0.02, "verdict": "below-floor"},
     "max_slice_gap": 0.20, "tolerance": 0.0, "regressed_slices": ["A"],
     "verdict": "below-floor"},   // ok|below-floor|undetermined|not_applicable
+  "shift": {                                     // or {"not_applicable": "…"}
+    "reference": "cohort-train-2026-11", "threshold": 0.25,
+    "features": [{"name": "region", "kind": "categorical", "psi": 0.41,
+                  "verdict": "shifted"}],
+    "verdict": "shifted"},                       // shifted | stable
   "calibration": {"ece": 0.04, "brier": 0.11, "n": 200,
                   "bins": [{"bin": [0.0, 0.1], "count": 20,
                             "confidence": 0.05, "accuracy": 0.1}]},
@@ -79,8 +84,8 @@ is absent from it.
 }
 ```
 
-`comparisons`, `criteria`, `slices`, `robustness`, `calibration`, and
-`error_analysis` may each be replaced by `{"not_applicable": "<reason>"}`
+`comparisons`, `criteria`, `slices`, `robustness`, `shift`, `calibration`,
+and `error_analysis` may each be replaced by `{"not_applicable": "<reason>"}`
 when the input needed to compute them is genuinely absent (e.g. no
 predictions artifact → no slices/calibration). The reason is a required
 string: absence is a recorded fact, never a silent gap.

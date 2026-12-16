@@ -27,6 +27,13 @@ per-sample probabilities, ECE / Brier / reliability bins are recorded.
 Absent an artifact, those sections are `{"not_applicable": "<reason>"}` — a
 recorded fact, never a silent gap (evaluation-contract.md).
 
+With `--shift-reference <cohort-id>` and `--shift-features a,b` (or the
+`## Robustness` plan in EXP.md), each declared covariate's PSI against the
+reference cohort (artifacts/cohorts/<id>/cohort.json) is recorded in a
+`shift` block — `shifted` beyond `--shift-threshold` (default 0.25). A
+signature mismatch with the reference is INCOMPARABLE, and an absent
+reference is `{"not_applicable": "<reason>"}` (robustness-contract.md).
+
 Stdlib only, deterministic, no network.
 
 Usage:
@@ -46,6 +53,7 @@ violation. Otherwise exit 0 on success; 2 on usage/data error.
 """
 
 import argparse
+import bisect
 import json
 import math
 import os
@@ -53,6 +61,7 @@ import random
 import re
 import sys
 import zlib
+from collections import Counter
 from datetime import datetime, timezone
 from statistics import mean, stdev
 
@@ -249,18 +258,7 @@ _ACCURACY_HINTS = ("acc", "accuracy", "correct", "precision", "recall", "f1")
 
 def find_predictions(run_dir, repo_root):
     """Path to a run's predictions artifact (manifest kind: predictions), or None."""
-    man = compare.read_json(os.path.join(run_dir, "manifest.json"))
-    for art in man.get("artifacts") or []:
-        if not isinstance(art, dict) or art.get("kind") != "predictions":
-            continue
-        p = art.get("path")
-        if not p:
-            continue
-        if not os.path.isabs(p):
-            p = os.path.join(repo_root, p)
-        if os.path.isfile(p):
-            return p
-    return None
+    return find_artifact(run_dir, repo_root, "predictions")
 
 
 def load_records(path):
@@ -490,6 +488,155 @@ def error_analysis(records):
             "total_errors": errors}
 
 
+# ---------- cohort artifact + distribution shift (ADR 0004 §3) ----------
+
+_PSI_EPS = 1e-6
+
+
+def find_artifact(run_dir, repo_root, kind):
+    """Path to a run's artifact of a given kind (manifest.json), or None."""
+    man = compare.read_json(os.path.join(run_dir, "manifest.json"))
+    for art in man.get("artifacts") or []:
+        if not isinstance(art, dict) or art.get("kind") != kind:
+            continue
+        p = art.get("path")
+        if not p:
+            continue
+        if not os.path.isabs(p):
+            p = os.path.join(repo_root, p)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def cohort_path(repo_root, cohort_id):
+    """Conventional reference-cohort path: artifacts/cohorts/<id>/cohort.json."""
+    return os.path.join(repo_root, "artifacts", "cohorts", cohort_id, "cohort.json")
+
+
+def load_cohort(path):
+    """A cohort doc {"schema","cohort","dataset","records":[...]}, or None."""
+    doc = compare.read_json(path)
+    if not isinstance(doc, dict) or not isinstance(doc.get("records"), list):
+        return None
+    return doc
+
+
+def feature_values(records, col):
+    """Values of `col` from cohort/prediction records: features{col} or rec[col]."""
+    vals = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        feats = rec.get("features")
+        if isinstance(feats, dict) and feats.get(col) is not None:
+            vals.append(feats[col])
+        elif rec.get(col) is not None:
+            vals.append(rec[col])
+    return vals
+
+
+def feature_kind(values):
+    """'continuous' when every value is numeric, else 'categorical'."""
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return "categorical"
+    return "continuous"
+
+
+def psi_categorical(ref_vals, ev_vals, eps=_PSI_EPS):
+    """PSI over category frequency deltas (Laplace-smoothed)."""
+    rc, ec = Counter(map(str, ref_vals)), Counter(map(str, ev_vals))
+    cats = sorted(set(rc) | set(ec))
+    nr, ne, k = sum(rc.values()), sum(ec.values()), len(cats)
+    rows, psi = [], 0.0
+    for c in cats:
+        a = (rc.get(c, 0) + eps) / (nr + eps * k)
+        b = (ec.get(c, 0) + eps) / (ne + eps * k)
+        psi += (a - b) * math.log(a / b)
+        rows.append({"category": c, "reference": round(a, 6), "evaluation": round(b, 6)})
+    return psi, rows
+
+
+def psi_continuous(ref_vals, ev_vals, bins=10, eps=_PSI_EPS):
+    """PSI binned on the reference's deciles (Laplace-smoothed)."""
+    ref = sorted(float(v) for v in ref_vals)
+    n = len(ref)
+    edges = sorted({ref[min(n - 1, int(i / bins * n))] for i in range(1, bins)})
+    nb = len(edges) + 1
+
+    def bucket(v):
+        return bisect.bisect_right(edges, float(v))
+
+    rc, ec = [0] * nb, [0] * nb
+    for v in ref_vals:
+        rc[bucket(v)] += 1
+    for v in ev_vals:
+        ec[bucket(v)] += 1
+    rc = [c + eps for c in rc]
+    ec = [c + eps for c in ec]
+    tr, te = sum(rc), sum(ec)
+    rows, psi, lo = [], 0.0, ref[0]
+    for i in range(nb):
+        a, b = rc[i] / tr, ec[i] / te
+        psi += (a - b) * math.log(a / b)
+        hi = edges[i] if i < len(edges) else ref[-1]
+        rows.append({"lo": round(lo, 6), "hi": round(hi, 6),
+                     "reference": round(a, 6), "evaluation": round(b, 6)})
+        lo = hi
+    return psi, rows
+
+
+def build_shift(repo_root, cand_dir, cand_pred, reference, features, threshold):
+    """{reference, threshold, features, verdict} or {"not_applicable": reason}.
+
+    PSI of each declared feature between the reference cohort and the
+    evaluation cohort (the evaluated run's cohort or predictions artifact).
+    A signature mismatch with the reference is INCOMPARABLE, not a claim.
+    """
+    if not reference:
+        return {"not_applicable": "no shift reference cohort declared"}
+    if not features:
+        return {"not_applicable": "no shift features declared"}
+    ref_doc = load_cohort(cohort_path(repo_root, reference))
+    if ref_doc is None:
+        return {"not_applicable": f"reference cohort '{reference}' not found or unreadable"}
+    ref_sig = ref_doc.get("dataset")
+    eval_sig = compare.dataset_signature(cand_dir) if cand_dir else None
+    if ref_sig and eval_sig and ref_sig != eval_sig:
+        return {"not_applicable": "reference cohort signature differs from the "
+                                  "evaluated run (INCOMPARABLE)"}
+    eval_records = None
+    if cand_dir:
+        cpath = find_artifact(cand_dir, repo_root, "cohort")
+        cdoc = load_cohort(cpath) if cpath else None
+        if cdoc is not None:
+            eval_records = cdoc["records"]
+    if eval_records is None and cand_pred:
+        eval_records = load_records(cand_pred)
+    if not eval_records:
+        return {"not_applicable": "no evaluation cohort (cohort or predictions "
+                                  "artifact) available"}
+    out, any_shifted = [], False
+    for col in features:
+        rv = feature_values(ref_doc["records"], col)
+        ev = feature_values(eval_records, col)
+        if not rv or not ev:
+            out.append({"name": col, "kind": None, "psi": None,
+                        "verdict": "undetermined"})
+            continue
+        kind = feature_kind(rv + ev)
+        psi, detail = (psi_continuous(rv, ev) if kind == "continuous"
+                       else psi_categorical(rv, ev))
+        verdict = "shifted" if psi > threshold else "stable"
+        any_shifted = any_shifted or verdict == "shifted"
+        entry = {"name": col, "kind": kind, "psi": round(psi, 6), "verdict": verdict}
+        entry["bins" if kind == "continuous" else "categories"] = detail
+        out.append(entry)
+    return {"reference": reference, "threshold": threshold,
+            "features": out, "verdict": "shifted" if any_shifted else "stable"}
+
+
 # ---------- contract check (--check) ----------
 
 REQUIRED_SECTIONS = ("## Comparison", "## Significance", "## Criteria",
@@ -523,25 +670,47 @@ def exp_criteria_metrics(expd):
     return metrics
 
 
-def parse_robustness_plan(expd):
-    """EXP.md's '## Robustness' plan: {worst_group_floor}, or None if absent.
+def _plan_value(section, label):
+    """The raw value of a 'Label: value' line, or None (placeholders excluded)."""
+    m = re.search(rf"{label}\s*:\s*(.+)", section, re.IGNORECASE)
+    if not m:
+        return None
+    val = m.group(1).strip()
+    if "<<" in val or ">>" in val or val.lower() in ("none", "n/a", ""):
+        return None
+    return val
 
-    A declared worst-group floor is a commitment authored before the run
-    (robustness-contract.md §4); 'none' records without gating.
+
+def parse_robustness_plan(expd):
+    """EXP.md's '## Robustness' plan: floors and shift declarations, or None.
+
+    The plan is a commitment authored before the run
+    (robustness-contract.md §4); 'none' or an unfilled `<<...>>` placeholder
+    records without gating.
     """
     text = _read(os.path.join(expd, "EXP.md"))
     m = re.search(r"^##\s+Robustness\b(.*?)(?=^##\s|\Z)",
                   text, re.DOTALL | re.MULTILINE)
     if not m:
         return None
-    floor = None
-    fm = re.search(r"Worst-group floor\s*:\s*(.+)", m.group(1), re.IGNORECASE)
-    if fm:
-        val = fm.group(1).strip()
-        nums = re.findall(r"[-+]?\d*\.?\d+", val)
-        if val.lower() not in ("none", "n/a") and nums:
-            floor = float(nums[0])
-    return {"declared": True, "worst_group_floor": floor}
+    section = m.group(1)
+    plan = {"declared": True, "worst_group_floor": None,
+            "shift_features": [], "shift_reference": None, "shift_threshold": None}
+    floor = _plan_value(section, "Worst-group floor")
+    if floor:
+        nums = re.findall(r"[-+]?\d*\.?\d+", floor)
+        if nums:
+            plan["worst_group_floor"] = float(nums[0])
+    feats = _plan_value(section, "Shift features")
+    if feats:
+        plan["shift_features"] = [f.strip() for f in feats.split(",") if f.strip()]
+    plan["shift_reference"] = _plan_value(section, "Shift reference")
+    thr = _plan_value(section, "Shift threshold")
+    if thr:
+        nums = re.findall(r"[-+]?\d*\.?\d+", thr)
+        if nums:
+            plan["shift_threshold"] = float(nums[0])
+    return plan
 
 
 def check(expd, repo_root=None):
@@ -760,6 +929,16 @@ def build(args):
         err = {"not_applicable":
                "no per-sample y_true/y_pred in a predictions artifact"}
 
+    shift_reference = args.shift_reference or (plan or {}).get("shift_reference")
+    shift_features = (split_ids(args.shift_features) if args.shift_features
+                      else (plan or {}).get("shift_features") or [])
+    shift_threshold = (args.shift_threshold if args.shift_threshold is not None
+                       else (plan or {}).get("shift_threshold"))
+    if shift_threshold is None:
+        shift_threshold = 0.25
+    shift = build_shift(repo_root, cand_dir, cand_pred,
+                        shift_reference, shift_features, shift_threshold)
+
     doc = {
         "schema": SCHEMA,
         "experiment": exp_name,
@@ -774,6 +953,7 @@ def build(args):
         "comparisons": comparisons,
         "slices": slices,
         "robustness": robustness,
+        "shift": shift,
         "calibration": calib,
         "error_analysis": err,
     }
@@ -823,6 +1003,16 @@ def summarize(doc):
         print(f"  worst group: {wg.get('field')}={wg.get('value')} "
               f"Δ={wg.get('delta')} floor={wg.get('floor')}  {r['verdict']}")
 
+    sh = doc.get("shift")
+    if isinstance(sh, dict) and "features" in sh:
+        print(f"\nshift (ref={sh['reference']}, threshold={sh['threshold']}): "
+              f"{sh['verdict']}")
+        for f in sh["features"]:
+            psi = "—" if f.get("psi") is None else f"{f['psi']:.3g}"
+            print(f"  {f['name']:<12} {str(f.get('kind')):<10} PSI={psi}  {f['verdict']}")
+    elif isinstance(sh, dict) and "not_applicable" in sh:
+        print(f"\nshift: not applicable — {sh['not_applicable']}")
+
     cal = doc.get("calibration")
     if isinstance(cal, dict) and "ece" in cal:
         print(f"\ncalibration: ECE={cal['ece']:.4g}  Brier={cal['brier']:.4g}  "
@@ -854,6 +1044,12 @@ def main():
                     help="bootstrap resamples per group interval (default 1000)")
     ap.add_argument("--bootstrap-min-samples", type=int, default=20,
                     help="min per-side samples before a group is judged (default 20)")
+    ap.add_argument("--shift-reference", default=None,
+                    help="reference cohort-id (artifacts/cohorts/<id>/cohort.json)")
+    ap.add_argument("--shift-features", default=None,
+                    help="covariate column(s) to compare, comma-separated")
+    ap.add_argument("--shift-threshold", type=float, default=None,
+                    help="PSI above which a feature is flagged (default 0.25)")
     ap.add_argument("--split", default="test", help="held-out split judged (default: test)")
     ap.add_argument("--alpha", type=float, default=0.05, help="significance level (default 0.05)")
     ap.add_argument("--out", default=None, help="output path (default experiments/<exp>/evaluation.json)")
