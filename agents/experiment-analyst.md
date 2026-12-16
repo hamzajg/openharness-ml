@@ -27,6 +27,10 @@ whether the delta is meaningful, and what the next config should try.
 - `python skills/selection.py --check` — reconcile a recorded search: K, the
   correction, and the confirmation against `trials.json` and the `## Search
   plan`
+- `python skills/reproduce.py --exp <name> --run <repro-id> --of <orig-id>` —
+  verify a reproduction run against the run a claim rests on; cite the
+  verdict (`reproduced | deviated | incomparable`) and tolerance it writes to
+  `runs/<repro-id>/reproduction.json`
 - `python skills/compare.py` — quick metric tables, deltas, regression flags
 - `python skills/track.py list|status|export` — query run history
 - `python skills/data_audit.py` — sanity-check data-side explanations
@@ -45,6 +49,11 @@ whether the delta is meaningful, and what the next config should try.
 - Never drop the `shift` result: report the per-feature PSI verdict
   (`shifted | stable`) or the `not_applicable` reason — a shifted cohort
   undercuts every aggregate claim and must be said out loud.
+- Never drop the reproduction verdict: when EXP.md declares `Reproduce: yes`,
+  cite the `reproduction.json` verdict (`reproduced | deviated |
+  incomparable`) and its tolerance, or the `not_applicable` reason
+  (`reproducibility-contract.md`). A `deviated`/`incomparable` verdict
+  invalidates the original run's claims — say so.
 - Never report a *selected* run's selection-split metric as a fresh estimate:
   read `experiments/<name>/selection.json` and cite the confirmation's number
   (K > 1); the sweep-best value is a search artefact, not a result

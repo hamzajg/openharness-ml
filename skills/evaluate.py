@@ -743,6 +743,7 @@ def check(expd, repo_root=None):
         if metric not in text:
             problems.append(f"EXP.md success criterion '{metric}' absent from EVALUATION.md")
     problems.extend(robustness_consistency(expd, text))
+    problems.extend(reproducibility_consistency(expd, text))
     return problems
 
 
@@ -765,6 +766,48 @@ def robustness_consistency(expd, text):
         problems.append("EXP.md declares a '## Robustness' plan but EVALUATION.md "
                         "states no shift result (robustness-contract.md)")
     return problems
+
+
+def parse_reproduction_plan(expd):
+    """EXP.md's `## Reproducibility` plan, or None.
+
+    The plan is a commitment authored before the run
+    (reproducibility-contract.md); `Reproduce: no` (or "none") or an unfilled
+    `<<...>>` placeholder records without gating.
+    """
+    text = _read(os.path.join(expd, "EXP.md"))
+    m = re.search(r"^##\s+Reproducibility\b(.*?)(?=^##\s|\Z)",
+                  text, re.DOTALL | re.MULTILINE)
+    if not m:
+        return None
+    section = m.group(1)
+    raw = _plan_value(section, "Reproduce")
+    plan = {"declared": True,
+            "required": bool(raw) and raw.strip().lower().startswith("yes")}
+    tol = _plan_value(section, "Reproduction tolerance")
+    if tol:
+        nums = re.findall(r"[-+]?\d*\.?\d+", tol)
+        if nums:
+            plan["tolerance"] = float(nums[0])
+    plan["of"] = _plan_value(section, "Reproduction of")
+    return plan
+
+
+def reproducibility_consistency(expd, text):
+    """When EXP.md declares a `Reproduce: yes` plan, EVALUATION.md must state it.
+
+    The prose must surface the reproduction verdict (or `not applicable —
+    <reason>`). Absent a declared plan, or `Reproduce: no`, this is a no-op
+    (reproducibility-contract.md).
+    """
+    plan = parse_reproduction_plan(expd)
+    if not plan or not plan.get("required"):
+        return []
+    low = text.lower()
+    if "reproduc" not in low and "not applicable" not in low:
+        return ["EXP.md declares a 'Reproduce: yes' plan but EVALUATION.md "
+                "states no reproduction result (reproducibility-contract.md)"]
+    return []
 
 
 def selection_consistency(expd, ev, text):

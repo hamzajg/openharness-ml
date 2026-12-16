@@ -46,6 +46,9 @@ SELECTION_SCHEMA = "openharness.selection/1"
 # numbers are filled by skills/evaluate.py).
 ROBUSTNESS_VERDICTS = {"ok", "below-floor", "undetermined", "not_applicable"}
 SHIFT_VERDICTS = {"shifted", "stable"}
+# reproduction artifact (normative home: SELF/blocks/reproducibility-contract.md;
+# written by skills/reproduce.py).
+REPRODUCTION_SCHEMA = "openharness.reproduction/1"
 
 
 # ---------- parsing helpers ----------
@@ -374,6 +377,56 @@ def robustness_ready(expd):
     return True, "robustness plan recorded"
 
 
+def reproducibility_plan(expd):
+    """True when `EXP.md` declares a `## Reproducibility` plan with `Reproduce: yes`.
+
+    `Reproduce: no` (or "none"), an unfilled `<<...>>` placeholder, and an
+    absent section all record the gap without gating (reproducibility-contract.md).
+    """
+    exp_md = read_text(os.path.join(expd, "EXP.md"))
+    m = re.search(r"^##\s+Reproducibility\b(.*?)(?=^##\s|\Z)", exp_md,
+                  re.DOTALL | re.MULTILINE)
+    if not m:
+        return False
+    val = re.search(r"Reproduce\s*:\s*(.+)", m.group(1), re.IGNORECASE)
+    if not val:
+        return False
+    raw = val.group(1).strip().lower()
+    if "<<" in raw or ">>" in raw:
+        return False
+    return raw.startswith("yes")
+
+
+def reproducibility_ready(expd):
+    """True when a declared `Reproduce: yes` plan is satisfied, or not applicable.
+
+    When `EXP.md` declares a `## Reproducibility` plan with `Reproduce: yes`,
+    a run under `experiments/<exp>/runs/` must carry a `reproduction.json`
+    (schema `openharness.reproduction/1`) whose `verdict` is `reproduced` — or
+    an explicit `not_applicable` reason (absence is a recorded fact, never a
+    silent gap). Absent a declared plan, or `Reproduce: no`, the guard is a
+    no-op (reproducibility-contract.md).
+    """
+    if not reproducibility_plan(expd):
+        return True, "reproduction not required (no 'Reproduce: yes' plan)"
+    runs_dir = os.path.join(expd, "runs")
+    recorded = False
+    for name in (sorted(os.listdir(runs_dir)) if os.path.isdir(runs_dir) else []):
+        doc = read_json(os.path.join(runs_dir, name, "reproduction.json"))
+        if doc is None:
+            continue
+        recorded = True
+        if _not_applicable(doc):
+            return True, "reproduction not applicable (recorded reason)"
+        if doc.get("verdict") == "reproduced":
+            return True, f"reproduction reproduced ({name})"
+    if not recorded:
+        return False, ("a 'Reproduce: yes' plan is declared but no reproduction.json "
+                       "is recorded (reproducibility-contract.md)")
+    return False, ("every recorded reproduction.json is deviated/incomparable; a "
+                   "'reproduced' verdict is required (reproducibility-contract.md)")
+
+
 def gate_blockers(state, gates, upto_state):
     """Blocking gates declared Before: <upto_state> (or 'frame') not yet met."""
     blockers = []
@@ -682,6 +735,11 @@ def cmd_decide(args, ctx):
             print(f"error: advance requires the declared robustness plan "
                   f"recorded ({why}) — robustness-contract.md", file=sys.stderr)
             return 2
+        ok, why = reproducibility_ready(expd)
+        if not ok:
+            print(f"error: advance requires the declared reproduction "
+                  f"recorded ({why}) — reproducibility-contract.md", file=sys.stderr)
+            return 2
     state["decision"] = {"outcome": args.outcome, "note": args.note, "updated": utcnow()}
     event(state, f"decide: {args.outcome} — {args.note}")
     save_state(expd, state)
@@ -777,6 +835,10 @@ def cmd_finish(args, ctx):
         if not ok:
             problems.append(f"advance requires the declared robustness plan "
                             f"recorded ({why}) — robustness-contract.md")
+        ok, why = reproducibility_ready(expd)
+        if not ok:
+            problems.append(f"advance requires the declared reproduction "
+                            f"recorded ({why}) — reproducibility-contract.md")
     if problems:
         for p in problems:
             print(f"cannot finish: {p}", file=sys.stderr)

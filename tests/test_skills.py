@@ -564,6 +564,143 @@ class TestReproduction(unittest.TestCase):
             self.assertEqual(code, 2)
 
 
+class TestReproducibilityGuard(unittest.TestCase):
+    """A declared `Reproduce: yes` plan must be recorded before DECIDE advances (ADR 0005 P5.3)."""
+
+    def _ctx(self, expd):
+        return (str(Path(expd).parent.parent), str(expd), Path(expd).name)
+
+    def _exp_with_plan(self, td, reproduce="yes"):
+        expd = make_exp(td)
+        write(expd / "EXP.md", "# EXP — exp1\n## Hypothesis\nx\n"
+              "## Reproducibility\n"
+              f"- Reproduce: {reproduce}\n"
+              "- Reproduction tolerance: 0.0\n"
+              "- Reproduction of: candidate\n## Compute budget\n- Budget: 10 runs\n")
+        return expd
+
+    def _reproduction(self, expd, verdict, rid="repro"):
+        rd = Path(expd) / "runs" / rid
+        rd.mkdir(parents=True, exist_ok=True)
+        write(rd / "reproduction.json", json.dumps({
+            "schema": oracle.REPRODUCTION_SCHEMA, "experiment": "exp1",
+            "original": "orig", "reproduction": rid, "identity_match": True,
+            "identity_diff": [], "tolerance": 0.0, "metrics": [],
+            "verdict": verdict}))
+        return rd
+
+    def _valid_eval(self):
+        return {"schema": oracle.EVAL_SCHEMA, "experiment": "exp1",
+                "baseline": ["b1"], "candidates": ["c0"],
+                "comparisons": [{"metric": "accuracy", "split": "test",
+                                 "verdict": "improved"}]}
+
+    def test_reproducibility_ready_noop_without_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)  # no '## Reproducibility' section
+            ok, _ = oracle.reproducibility_ready(str(expd))
+            self.assertTrue(ok)
+
+    def test_reproducibility_ready_noop_with_reproduce_no(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td, reproduce="no")
+            ok, why = oracle.reproducibility_ready(str(expd))
+            self.assertTrue(ok, why)
+
+    def test_reproducibility_ready_refuses_missing_artifact(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            ok, why = oracle.reproducibility_ready(str(expd))
+            self.assertFalse(ok)
+            self.assertIn("reproduction.json", why)
+
+    def test_reproducibility_ready_accepts_reproduced(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            self._reproduction(expd, "reproduced")
+            ok, why = oracle.reproducibility_ready(str(expd))
+            self.assertTrue(ok, why)
+
+    def test_reproducibility_ready_refuses_deviated(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            self._reproduction(expd, "deviated")
+            ok, why = oracle.reproducibility_ready(str(expd))
+            self.assertFalse(ok)
+            self.assertIn("reproduced", why)
+
+    def test_reproducibility_ready_accepts_not_applicable(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            rd = Path(expd) / "runs" / "repro"
+            rd.mkdir(parents=True, exist_ok=True)
+            write(rd / "reproduction.json",
+                  json.dumps({"not_applicable": "multi-GPU nondeterministic"}))
+            ok, why = oracle.reproducibility_ready(str(expd))
+            self.assertTrue(ok, why)
+
+    def test_decide_advance_refused_without_reproduction(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            write(expd / "evaluation.json", json.dumps(self._valid_eval()))
+            args = argparse.Namespace(outcome="advance", note="x")
+            self.assertEqual(oracle.cmd_decide(args, self._ctx(expd)), 2)
+
+    def test_decide_advance_ok_with_reproduced(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            write(expd / "evaluation.json", json.dumps(self._valid_eval()))
+            self._reproduction(expd, "reproduced")
+            args = argparse.Namespace(outcome="advance", note="x")
+            self.assertEqual(oracle.cmd_decide(args, self._ctx(expd)), 0)
+
+    def test_check_flags_missing_reproduction_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            body = ["# EVAL", "## Comparison", "accuracy b1 c0",
+                    "## Significance", "## Criteria", "## Per-slice",
+                    "## Calibration", "## Error analysis", "## Verdict"]
+            write(expd / "EVALUATION.md", "\n".join(body) + "\n")
+            problems = evaluate.check(str(expd))
+            self.assertTrue(any("reproduction" in p for p in problems))
+            # surfacing the reproduction line clears the check
+            body.insert(6, "Reproduction: reproduced repro→orig Δ=0")
+            write(expd / "EVALUATION.md", "\n".join(body) + "\n")
+            problems = evaluate.check(str(expd))
+            self.assertFalse(any("reproduction" in p for p in problems))
+
+    def test_check_noop_with_reproduce_no(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td, reproduce="no")
+            body = ["# EVAL", "## Comparison", "accuracy b1 c0",
+                    "## Significance", "## Criteria", "## Per-slice",
+                    "## Calibration", "## Error analysis", "## Verdict"]
+            write(expd / "EVALUATION.md", "\n".join(body) + "\n")
+            problems = evaluate.check(str(expd))
+            self.assertFalse(any("reproduction" in p for p in problems))
+
+    def test_g9_blocks_decide(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "GATES.md", "# GATES\n"
+                  "## G9 — Reproduction verified\n"
+                  "- Before: decide\n- Type: artifact\n- Blocking: yes\n"
+                  "- Check: file:experiments/exp1/runs/repro/reproduction.json\n")
+            st = oracle.load_state(str(expd))
+            st["state"] = "RECORD"
+            oracle.save_state(str(expd), st)
+            gates = oracle.parse_gates((expd / "GATES.md").read_text())
+            directive, nxt = oracle.derive(str(expd), oracle.load_state(str(expd)),
+                                           gates, oracle.scan_runs(str(expd)))
+            self.assertIsNone(nxt)
+            self.assertIn("G9", directive)
+            st = oracle.load_state(str(expd))
+            st["gates"]["G9"] = {"status": "met", "evidence": "x", "updated": "t"}
+            directive, nxt = oracle.derive(str(expd), st, gates,
+                                           oracle.scan_runs(str(expd)))
+            self.assertEqual(nxt, "DECIDE")
+
+
 class TestSelectionContract(unittest.TestCase):
     """selection.py + oracle: a search must be recorded before DECIDE advances (ADR 0003)."""
 

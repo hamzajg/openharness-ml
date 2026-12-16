@@ -145,3 +145,4 @@ after the fact. Reconstruction is guesswork; capture is cheap.
   `reproduced | deviated | incomparable` verdicts and exit codes). Shipped.
 - **P5.3** — oracle guard, gate, and wiring (`reproducibility_ready`, gate
   `G9`, `evaluate.py --check`, `/eval` + experiment-analyst + auditor).
+  Shipped.
