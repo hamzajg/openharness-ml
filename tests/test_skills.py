@@ -1316,6 +1316,44 @@ class TestEnvCapture(unittest.TestCase):
             self.assertEqual(ref["split"], ["train"])
             self.assertTrue(env_capture.data_complete(prov))
 
+    def test_environment_hash_stable_and_sensitive(self):
+        base = {"python_version": "3.13.0",
+                "packages": {"torch": "2.4.0", "numpy": "1.26.4"},
+                "gpu": {"cuda_version": "12.4", "driver_version": "550.54",
+                        "gpus": [{"name": "NVIDIA A100"}]}}
+        h = env_capture.environment_hash(base)
+        self.assertEqual(len(h), 64)
+        # identical environment -> identical digest (key order irrelevant)
+        same = {"gpu": {"gpus": [{"name": "NVIDIA A100"}],
+                        "driver_version": "550.54", "cuda_version": "12.4"},
+                "packages": {"numpy": "1.26.4", "torch": "2.4.0"},
+                "python_version": "3.13.0"}
+        self.assertEqual(h, env_capture.environment_hash(same))
+        # a bumped package, a changed python version, or a different GPU all move it
+        for mutated in (
+            {**base, "packages": {"torch": "2.5.0", "numpy": "1.26.4"}},
+            {**base, "python_version": "3.12.0"},
+            {**base, "gpu": {"cuda_version": "12.4", "driver_version": "550.54",
+                             "gpus": [{"name": "NVIDIA H100"}]}},
+        ):
+            self.assertNotEqual(h, env_capture.environment_hash(mutated))
+        # a sparse environment still yields a stable hash
+        self.assertIsNotNone(env_capture.environment_hash({}))
+
+    def test_build_provenance_records_environment_hash(self):
+        with tempfile.TemporaryDirectory() as td:
+            args = argparse.Namespace(
+                repo_root=td, entrypoint="e", config=None, seeds="{}", flags="{}",
+                nondeterminism_note=None, dataset=None, preprocessing_hash=None,
+                no_data=True)
+            prov = env_capture.build_provenance(args)
+            self.assertEqual(prov["environment"]["environment_hash"],
+                             env_capture.environment_hash(prov["environment"]))
+            # the digest is additional detail: it does not change completeness
+            with_hash = env_capture.provenance_complete(prov)
+            prov["environment"].pop("environment_hash")
+            self.assertEqual(with_hash, env_capture.provenance_complete(prov))
+
 
 class TestDatasetFreeze(unittest.TestCase):
     def _freeze(self, root, source, **kw):

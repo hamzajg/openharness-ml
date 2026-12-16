@@ -9,8 +9,9 @@ Two modes:
 
   --run     Write a provenance.json for a run directory. Captures git
             SHA/dirty state, python + package versions, CUDA/driver/GPU
-            info, dataset content hashes, seeds, and the resolved config.
-            Exits nonzero if a required section cannot be produced.
+            info, a canonical environment digest, dataset content hashes,
+            seeds, and the resolved config. Exits nonzero if a required
+            section cannot be produced.
 
 Deterministic: same inputs -> same fields (timestamps excepted). No network.
 """
@@ -141,6 +142,28 @@ def probe():
     }
 
 
+def environment_hash(env):
+    """Stable digest of the environment subset, for comparing two runs.
+
+    sha256 over a canonical rendering of the python version, the sorted
+    {package: version} map, and the CUDA/driver/GPU names. A sparse
+    environment still yields a stable hash. Recorded always; never fatal;
+    deliberately *not* part of `provenance_complete`, so capture
+    completeness is unchanged (reproducibility-contract.md).
+    """
+    gpu = env.get("gpu") or {}
+    canonical = {
+        "python_version": env.get("python_version"),
+        "packages": dict(sorted((env.get("packages") or {}).items())),
+        "cuda_version": gpu.get("cuda_version"),
+        "driver_version": gpu.get("driver_version"),
+        "gpu_names": sorted(g["name"] for g in (gpu.get("gpus") or [])
+                            if isinstance(g, dict) and g.get("name")),
+    }
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
 def build_provenance(args):
     prov = {}
     prov["captured_at"] = datetime.now(timezone.utc).isoformat()
@@ -152,6 +175,7 @@ def build_provenance(args):
         "pip_freeze_sha256": pip_freeze_hash(),
         "gpu": gpu_info(),
     }
+    prov["environment"]["environment_hash"] = environment_hash(prov["environment"])
     prov["determinism"] = {
         "seeds": json.loads(args.seeds) if args.seeds else {},
         "deterministic_flags": json.loads(args.flags) if args.flags else {},

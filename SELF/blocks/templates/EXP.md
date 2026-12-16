@@ -62,6 +62,17 @@ result. "none" = no robustness claim is made; the loop records the gap.*
   cohort-train-2026-11; "none">>
 - Shift threshold: <<PSI above which a feature is flagged, e.g. 0.25>>
 
+## Reproducibility
+
+*Pre-registration (reproducibility-contract.md). Declare the reproduction
+BEFORE running: a re-run that deviates beyond the committed tolerance
+invalidates the run's claims. "no" = no reproduction is required; the loop
+records the gap.*
+
+- Reproduce: <<yes | no — "yes" requires a reproduction run before DECIDE advances>>
+- Reproduction tolerance: <<per-metric |Δ| tolerance; 0.0 = exact (default)>>
+- Reproduction of: <<the run the claim rests on — a run-id, or "candidate">>
+
 ## Compute budget
 
 *Required. The oracle hard-stops TRAIN when this is exhausted. Be honest —

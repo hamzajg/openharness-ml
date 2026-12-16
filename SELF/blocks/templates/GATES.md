@@ -83,3 +83,13 @@
 - Blocking: <<yes if EXP.md declares a ## Robustness plan, else delete this gate>>
 - Check: file:experiments/<<experiment-name>>/evaluation.json
 - Why: a declared worst-group floor and shift reference must be measured before DECIDE advances — no gain that hides a group collapse on an unchecked cohort (robustness-contract.md)
+
+## G9 — Reproduction verified
+
+- Before: decide
+- Type: artifact
+- Owner: experiment-analyst
+- Resolver: agent
+- Blocking: <<yes if EXP.md declares a ## Reproducibility plan with Reproduce: yes, else delete this gate>>
+- Check: file:experiments/<<experiment-name>>/runs/<<run-id>>/reproduction.json
+- Why: a run whose plan requires reproduction must carry a `reproduced` verdict before DECIDE advances — no claim on a run nobody re-executed (reproducibility-contract.md)
