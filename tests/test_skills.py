@@ -556,12 +556,15 @@ class TestEvaluate(unittest.TestCase):
         return rd
 
     def _args(self, root, baseline, candidate, metric=None, slices=None,
-              bootstrap=1000, bootstrap_min_samples=20):
+              bootstrap=1000, bootstrap_min_samples=20, shift_reference=None,
+              shift_features=None, shift_threshold=None):
         return argparse.Namespace(
             exp="exp1", repo_root=str(root), export=None, baseline=baseline,
             candidate=candidate, metric=metric, split="test", alpha=0.05,
             slices=slices, slice_tolerance=0.0,
-            bootstrap=bootstrap, bootstrap_min_samples=bootstrap_min_samples)
+            bootstrap=bootstrap, bootstrap_min_samples=bootstrap_min_samples,
+            shift_reference=shift_reference, shift_features=shift_features,
+            shift_threshold=shift_threshold)
 
     def _run_pred(self, root, rid, metrics, records, ref=None):
         rd = self._run(root, rid, metrics, ref=ref)
@@ -752,6 +755,101 @@ class TestEvaluate(unittest.TestCase):
             self.assertIsNone(doc["slices"][0]["ci"])
             self.assertEqual(doc["robustness"]["worst_group"]["verdict"], "undetermined")
             self.assertEqual(doc["robustness"]["verdict"], "undetermined")
+
+    def _cohort(self, root, cid, records, dataset=None):
+        p = Path(root) / "artifacts" / "cohorts" / cid / "cohort.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        write(p, json.dumps({"schema": "openharness.cohort/1", "cohort": cid,
+                             "dataset": dataset, "records": records}))
+        return p
+
+    def test_shift_stable_identical_cohorts(self):
+        with tempfile.TemporaryDirectory() as td:
+            ref = ([{"key": f"r{i}", "features": {"region": "a"}} for i in range(25)]
+                   + [{"key": f"s{i}", "features": {"region": "b"}} for i in range(25)])
+            self._cohort(td, "c-ref", ref)
+            self._run_pred(td, "b0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "region": "a"}])
+            eval_recs = ([{"y_true": 1, "y_pred": 1, "region": "a"} for _ in range(25)]
+                         + [{"y_true": 1, "y_pred": 1, "region": "b"} for _ in range(25)])
+            self._run_pred(td, "c0", {"accuracy": 1.0}, eval_recs)
+            doc = evaluate.build(self._args(td, "b0", "c0", metric="accuracy",
+                                            shift_reference="c-ref",
+                                            shift_features="region"))
+            sh = doc["shift"]
+            self.assertEqual(sh["verdict"], "stable")
+            self.assertEqual(sh["features"][0]["kind"], "categorical")
+            self.assertLess(sh["features"][0]["psi"], 0.01)
+
+    def test_shift_shifted_cohort(self):
+        with tempfile.TemporaryDirectory() as td:
+            ref = [{"key": f"r{i}", "features": {"region": "a"}} for i in range(50)]
+            self._cohort(td, "c-ref", ref)
+            self._run_pred(td, "b0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "region": "b"}])
+            self._run_pred(td, "c0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "region": "b"}] * 50)
+            doc = evaluate.build(self._args(td, "b0", "c0", metric="accuracy",
+                                            shift_reference="c-ref",
+                                            shift_features="region"))
+            sh = doc["shift"]
+            self.assertEqual(sh["features"][0]["verdict"], "shifted")
+            self.assertEqual(sh["verdict"], "shifted")
+            self.assertGreater(sh["features"][0]["psi"], 0.25)
+
+    def test_shift_continuous_feature_stable(self):
+        with tempfile.TemporaryDirectory() as td:
+            vals = [round(i * 0.1, 3) for i in range(1, 51)]
+            ref = [{"key": f"r{i}", "features": {"tenure": v}} for i, v in enumerate(vals)]
+            self._cohort(td, "c-ref", ref)
+            self._run_pred(td, "b0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "tenure": vals[0]}])
+            self._run_pred(td, "c0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "tenure": v} for v in vals])
+            doc = evaluate.build(self._args(td, "b0", "c0", metric="accuracy",
+                                            shift_reference="c-ref",
+                                            shift_features="tenure"))
+            f = doc["shift"]["features"][0]
+            self.assertEqual(f["kind"], "continuous")
+            self.assertEqual(f["verdict"], "stable")
+            self.assertLess(f["psi"], 0.01)
+
+    def test_shift_absent_reference_not_applicable(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._run(td, "b0", {"accuracy": 0.8})
+            self._run(td, "c0", {"accuracy": 0.9})
+            doc = evaluate.build(self._args(td, "b0", "c0", metric="accuracy"))
+            self.assertIn("not_applicable", doc["shift"])
+
+    def test_shift_signature_mismatch_incomparable(self):
+        with tempfile.TemporaryDirectory() as td:
+            ref = [{"key": "r", "features": {"region": "a"}}]
+            self._cohort(td, "c-ref", ref, dataset="other:signature")
+            sig = {"sha256": "same", "split_sha256": "s1"}
+            self._run_pred(td, "b0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "region": "a"}], ref=sig)
+            self._run_pred(td, "c0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "region": "a"}], ref=sig)
+            doc = evaluate.build(self._args(td, "b0", "c0", metric="accuracy",
+                                            shift_reference="c-ref",
+                                            shift_features="region"))
+            self.assertIn("not_applicable", doc["shift"])
+            self.assertIn("INCOMPARABLE", doc["shift"]["not_applicable"])
+
+    def test_shift_reads_exp_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "EXP.md", "# EXP — exp1\n## Hypothesis\nx\n"
+                  "## Robustness\n- Shift features: region\n- Shift reference: c-ref\n"
+                  "- Shift threshold: 0.25\n## Compute budget\n- Budget: 10 runs\n")
+            self._cohort(td, "c-ref",
+                         [{"key": f"r{i}", "features": {"region": "a"}} for i in range(50)])
+            self._run_pred(td, "b0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "region": "b"}])
+            self._run_pred(td, "c0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "region": "b"}] * 50)
+            doc = evaluate.build(self._args(td, "b0", "c0", metric="accuracy"))
+            self.assertEqual(doc["shift"]["verdict"], "shifted")
 
     def test_slices_absent_predictions_not_applicable(self):
         with tempfile.TemporaryDirectory() as td:
