@@ -171,11 +171,93 @@ class TestOracleLoop(unittest.TestCase):
             self.assertIn("r1", directive)
 
 
+class TestCostRecord(unittest.TestCase):
+    """Per-run cost.json + validated --cost + derived ledger (ADR 0006 P6.1)."""
+
+    def _ctx(self, expd):
+        return (str(Path(expd).parent.parent), str(expd), Path(expd).name)
+
+    def _run(self, expd, rid="r1", wall=None):
+        rd = Path(expd) / "runs" / rid
+        rd.mkdir(parents=True, exist_ok=True)
+        write(rd / "config.yaml", "a: 1\n")
+        write(rd / "manifest.json", '{"status":"COMPLETE"}')
+        if wall is not None:
+            write(rd / "metrics.json",
+                  json.dumps({"accuracy": 0.9, "_wall_seconds": wall}))
+        return rd
+
+    def _record(self, expd, cost=None, rid="r1"):
+        args = argparse.Namespace(run=rid, note="n", cost=cost)
+        return oracle.cmd_record(args, self._ctx(expd))
+
+    def test_validate_cost_accepts_known_units(self):
+        units, err = oracle.validate_cost({"gpu-hours": 1.5, "cpu-hours": 2})
+        self.assertIsNone(err)
+        self.assertEqual(units, {"gpu-hours": 1.5, "cpu-hours": 2.0})
+
+    def test_validate_cost_none_is_empty(self):
+        units, err = oracle.validate_cost(None)
+        self.assertIsNone(err)
+        self.assertEqual(units, {})
+
+    def test_validate_cost_rejects_negative(self):
+        units, err = oracle.validate_cost({"gpu-hours": -1})
+        self.assertIsNone(units)
+        self.assertIn(">= 0", err)
+
+    def test_validate_cost_rejects_unknown_unit(self):
+        units, err = oracle.validate_cost({"tpu-hours": 1})
+        self.assertIsNone(units)
+        self.assertIn("unknown", err)
+
+    def test_validate_cost_rejects_implicit_runs(self):
+        units, err = oracle.validate_cost({"runs": 1})
+        self.assertIsNone(units)
+        self.assertIn("implicit", err)
+
+    def test_record_writes_cost_and_derives_ledger(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._run(expd, "r1", wall=12.5)
+            self._run(expd, "r2")
+            self.assertEqual(self._record(expd, {"gpu-hours": 2.0}, "r1"), 0)
+            self.assertEqual(self._record(expd, {"gpu-hours": 3.0, "cpu-hours": 1.0}, "r2"), 0)
+            doc = json.loads((Path(expd) / "runs" / "r1" / "cost.json").read_text())
+            self.assertEqual(doc["schema"], "openharness.cost/1")
+            self.assertEqual(doc["units"], {"gpu-hours": 2.0, "runs": 1})
+            self.assertEqual(doc["wall_seconds"], 12.5)
+            self.assertEqual(doc["report"], "reported")
+            st = oracle.load_state(str(expd))
+            self.assertEqual(st["compute_used"]["runs"], 2.0)
+            self.assertEqual(st["compute_used"]["gpu-hours"], 5.0)
+            self.assertEqual(st["compute_used"]["cpu-hours"], 1.0)
+
+    def test_record_unreported_cost_is_explicit(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._run(expd, "r1")
+            self.assertEqual(self._record(expd, None, "r1"), 0)
+            doc = json.loads((Path(expd) / "runs" / "r1" / "cost.json").read_text())
+            self.assertEqual(doc["report"], "unreported")
+            self.assertEqual(doc["units"], {"runs": 1})
+            st = oracle.load_state(str(expd))
+            self.assertEqual(st["compute_used"]["runs"], 1.0)
+            self.assertEqual(st["compute_used"]["gpu-hours"], 0.0)
+
+    def test_record_rejects_bad_cost(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._run(expd, "r1")
+            self.assertEqual(self._record(expd, {"gpu-hours": -1}, "r1"), 2)
+            self.assertFalse((Path(expd) / "runs" / "r1" / "cost.json").exists())
+            self.assertEqual(oracle.load_state(str(expd)).get("runs", []), [])
+
+
 class TestFinishGates(unittest.TestCase):
     """finish must not accept an unfilled audit template or a claimless advance."""
 
     def _finish(self, expd, outcome):
-        import argparse
         import contextlib
         import io
         args = argparse.Namespace(outcome=outcome)

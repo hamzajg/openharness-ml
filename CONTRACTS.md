@@ -59,6 +59,7 @@ deliberately, update the vendored file AND the markers in
 | Data | `SELF/blocks/data-contract.md` | owned — datasets frozen + content-hashed; split manifest + split hash; leakage checks; unhashed/unpartitioned data → UNVERIFIED |
 | Evaluation | `SELF/blocks/evaluation-contract.md` | owned — `evaluation.json` (CI, corrected significance, slices, calibration); `EVALUATION.md` is a checked narrative; missing/stub record → RECORD blocked |
 | Selection | `SELF/blocks/selection-contract.md` | owned — a candidate chosen as the best of K records K (`trials.json`), is corrected for K, and is confirmed on fresh data; a search without a `selection.json` → DECIDE→advance blocked |
+| Budget | `SELF/blocks/budget-contract.md` | owned — per-run `cost.json` + derived ledger + `budget.json`; over cap without a waiver → DECIDE→advance blocked |
 
 ## Enforcement map
 
@@ -73,3 +74,4 @@ deliberately, update the vendored file AND the markers in
 | Data | `skills/dataset.py` (freeze, split) + `skills/data_audit.py` (typed schema, near-dup, PII, integrity) | `auditor` agent (`data_audit.py --dataset` re-hash + split-guarantee recheck) |
 | Evaluation | `skills/oracle.py` (EVALUATE→RECORD requires a valid `evaluation.json`) + `skills/evaluate.py` (writes the record) | `auditor` agent (JSON vs runs; split; within-noise demotion) |
 | Selection | `skills/oracle.py` (DECIDE→advance / finish requires a valid `selection.json` when K > 1) + `skills/selection.py` (ledger + record) | `auditor` agent (K vs ledger/plan; fresh held-out confirmation) |
+| Budget | `skills/oracle.py` (record validates `--cost` + derives the ledger; DECIDE→advance requires budget within cap unless waived) + `skills/budget.py` (reconciliation + `budget.json`) | `auditor` agent (ledger vs `cost.json`/`metrics.json`; cap vs waiver) |
