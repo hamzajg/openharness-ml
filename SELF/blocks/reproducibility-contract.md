@@ -142,6 +142,6 @@ after the fact. Reconstruction is guesswork; capture is cheap.
   reproduction identity tuple and the tolerance semantics). Shipped.
 - **P5.2** — `reproduce.py` + `reproduction.json` (identity derivation,
   per-metric deviation against the declared tolerance, the
-  `reproduced | deviated | incomparable` verdicts and exit codes).
+  `reproduced | deviated | incomparable` verdicts and exit codes). Shipped.
 - **P5.3** — oracle guard, gate, and wiring (`reproducibility_ready`, gate
   `G9`, `evaluate.py --check`, `/eval` + experiment-analyst + auditor).

@@ -22,6 +22,7 @@ import env_capture     # noqa: E402
 import dataset         # noqa: E402
 import evaluate        # noqa: E402
 import selection       # noqa: E402
+import reproduce       # noqa: E402
 
 
 def write(path, text):
@@ -417,6 +418,150 @@ class TestRobustnessContract(unittest.TestCase):
             directive, nxt = oracle.derive(str(expd), st, gates,
                                            oracle.scan_runs(str(expd)))
             self.assertEqual(nxt, "DECIDE")
+
+
+class TestReproduction(unittest.TestCase):
+    """A reproduction run is judged by identity + metrics (ADR 0005 P5.2)."""
+
+    def _prov(self, **over):
+        p = {
+            "code": {"git_sha": "abc", "git_diff_hash": None},
+            "determinism": {"seeds": {"python": 1}, "deterministic_flags": {}},
+            "environment": {"python_version": "3.13", "environment_hash": "e1"},
+            "data": {"dataset_refs": [{"name": "d", "sha256": "c1",
+                                       "split_sha256": "s1"}],
+                     "preprocessing_hash": "p1"},
+            "config": {"sha256": "cfg1"},
+        }
+        p.update(over)
+        return p
+
+    def _run(self, expd, rid, prov=None, metrics=None):
+        rd = Path(expd) / "runs" / rid
+        rd.mkdir(parents=True, exist_ok=True)
+        write(rd / "provenance.json",
+              json.dumps(prov if prov is not None else self._prov()))
+        write(rd / "metrics.json",
+              json.dumps(metrics if metrics is not None else {"accuracy": 0.85}))
+        return rd
+
+    def _prov_plan(self, expd, tolerance="0.05"):
+        write(expd / "EXP.md", "# EXP — exp1\n## Hypothesis\nx\n"
+              "## Reproducibility\n- Reproduce: yes\n"
+              f"- Reproduction tolerance: {tolerance}\n"
+              "- Reproduction of: candidate\n## Compute budget\n- Budget: 10 runs\n")
+
+    def test_identical_runs_reproduced(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._run(expd, "orig", metrics={"accuracy": 0.85, "f1": 0.7})
+            self._run(expd, "repro", metrics={"accuracy": 0.85, "f1": 0.7})
+            doc, code = reproduce.build(str(td), "exp1", "repro", "orig", None)
+            self.assertIsNone(code)
+            self.assertTrue(doc["identity_match"])
+            self.assertEqual(doc["verdict"], "reproduced")
+            self.assertTrue(all(m["verdict"] == "within" for m in doc["metrics"]))
+
+    def test_deviation_beyond_tolerance_deviated(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._run(expd, "orig", metrics={"accuracy": 0.85})
+            self._run(expd, "repro", metrics={"accuracy": 0.80})
+            doc, code = reproduce.build(str(td), "exp1", "repro", "orig", None)
+            self.assertIsNone(code)
+            self.assertEqual(doc["tolerance"], 0.0)
+            self.assertEqual(doc["verdict"], "deviated")
+            self.assertEqual(doc["metrics"][0]["verdict"], "deviated")
+
+    def test_declared_tolerance_accommodates_drift(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._prov_plan(expd, tolerance="0.05")
+            self._run(expd, "orig", metrics={"accuracy": 0.85})
+            self._run(expd, "repro", metrics={"accuracy": 0.82})
+            doc, code = reproduce.build(str(td), "exp1", "repro", "orig", None)
+            self.assertIsNone(code)
+            self.assertEqual(doc["tolerance"], 0.05)
+            self.assertEqual(doc["verdict"], "reproduced")
+
+    def test_cli_tolerance_overrides_exp(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._prov_plan(expd, tolerance="0.05")
+            self._run(expd, "orig", metrics={"accuracy": 0.85})
+            self._run(expd, "repro", metrics={"accuracy": 0.82})
+            doc, code = reproduce.build(str(td), "exp1", "repro", "orig", 0.0)
+            self.assertIsNone(code)
+            self.assertEqual(doc["tolerance"], 0.0)
+            self.assertEqual(doc["verdict"], "deviated")
+
+    def test_identity_mismatch_incomparable(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._run(expd, "orig", metrics={"accuracy": 0.85})
+            # a different seed -> not the same experiment
+            self._run(expd, "repro",
+                      prov=self._prov(determinism={"seeds": {"python": 2},
+                                                   "deterministic_flags": {}}),
+                      metrics={"accuracy": 0.85})
+            doc, code = reproduce.build(str(td), "exp1", "repro", "orig", None)
+            self.assertIsNone(code)
+            self.assertFalse(doc["identity_match"])
+            self.assertIn("seeds", doc["identity_diff"])
+            self.assertEqual(doc["verdict"], "incomparable")
+            self.assertEqual(doc["metrics"], [])
+
+    def test_data_identity_mismatch_incomparable(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._run(expd, "orig", metrics={"accuracy": 0.85})
+            self._run(expd, "repro",
+                      prov=self._prov(data={"dataset_refs": [
+                          {"name": "d", "sha256": "c2", "split_sha256": "s1"}],
+                          "preprocessing_hash": "p1"}),
+                      metrics={"accuracy": 0.85})
+            doc, code = reproduce.build(str(td), "exp1", "repro", "orig", None)
+            self.assertIsNone(code)
+            self.assertEqual(doc["verdict"], "incomparable")
+            self.assertIn("data", doc["identity_diff"])
+
+    def test_environment_hash_mismatch_incomparable(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            self._run(expd, "orig", metrics={"accuracy": 0.85})
+            self._run(expd, "repro",
+                      prov=self._prov(environment={"python_version": "3.13",
+                                                   "environment_hash": "e2"}),
+                      metrics={"accuracy": 0.85})
+            doc, code = reproduce.build(str(td), "exp1", "repro", "orig", None)
+            self.assertIsNone(code)
+            self.assertEqual(doc["verdict"], "incomparable")
+            self.assertIn("environment_hash", doc["identity_diff"])
+
+    def test_cli_writes_artifact_and_exit_code(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            expd = make_exp(root)
+            self._run(expd, "orig", metrics={"accuracy": 0.85})
+            self._run(expd, "repro", metrics={"accuracy": 0.80})
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "reproduce.py"),
+                 "--exp", "exp1", "--run", "repro", "--of", "orig",
+                 "--repo-root", str(root)],
+                capture_output=True, text=True)
+            self.assertEqual(rc.returncode, 1, rc.stderr)  # deviated
+            artifact = expd / "runs" / "repro" / "reproduction.json"
+            self.assertTrue(artifact.exists())
+            doc = json.loads(artifact.read_text())
+            self.assertEqual(doc["schema"], "openharness.reproduction/1")
+            self.assertEqual(doc["verdict"], "deviated")
+
+    def test_missing_run_is_data_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            make_exp(td)
+            doc, code = reproduce.build(str(td), "exp1", "repro", "orig", None)
+            self.assertIsNone(doc)
+            self.assertEqual(code, 2)
 
 
 class TestSelectionContract(unittest.TestCase):
