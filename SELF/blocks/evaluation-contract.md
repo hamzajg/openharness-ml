@@ -58,12 +58,15 @@ is absent from it.
   ],
   "slices": [                                    // or {"not_applicable": "<reason>"}
     {"field": "group", "value": "A", "metric": "accuracy",
-     "baseline": {"mean": 0.90, "n": 1}, "candidate": {"mean": 0.70, "n": 1},
-     "delta": -0.20, "verdict": "regressed"}
+     "baseline": {"mean": 0.90, "n": 40}, "candidate": {"mean": 0.70, "n": 40},
+     "delta": -0.20, "ci": [-0.31, -0.09], "verdict": "regressed"}
   ],
-  "robustness": {"worst_slice": "A", "max_slice_gap": 0.20,
-                 "tolerance": 0.0, "regressed_slices": ["A"],
-                 "verdict": "slice-regression"},   // or {"not_applicable": "…"}
+  "robustness": {                                // or {"not_applicable": "…"}
+    "worst_group": {"field": "group", "value": "A", "metric": "accuracy",
+                    "delta": -0.20, "ci": [-0.31, -0.09], "n": 40,
+                    "floor": -0.02, "verdict": "below-floor"},
+    "max_slice_gap": 0.20, "tolerance": 0.0, "regressed_slices": ["A"],
+    "verdict": "below-floor"},   // ok|below-floor|undetermined|not_applicable
   "calibration": {"ece": 0.04, "brier": 0.11, "n": 200,
                   "bins": [{"bin": [0.0, 0.1], "count": 20,
                             "confidence": 0.05, "accuracy": 0.1}]},
