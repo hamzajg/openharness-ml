@@ -23,6 +23,7 @@ import dataset         # noqa: E402
 import evaluate        # noqa: E402
 import selection       # noqa: E402
 import reproduce       # noqa: E402
+import budget          # noqa: E402
 
 
 def write(path, text):
@@ -252,6 +253,99 @@ class TestCostRecord(unittest.TestCase):
             self.assertEqual(self._record(expd, {"gpu-hours": -1}, "r1"), 2)
             self.assertFalse((Path(expd) / "runs" / "r1" / "cost.json").exists())
             self.assertEqual(oracle.load_state(str(expd)).get("runs", []), [])
+
+
+class TestBudgetReconcile(unittest.TestCase):
+    """budget.py reconciliation + --check (ADR 0006 P6.2)."""
+
+    def _ctx(self, expd):
+        return (str(Path(expd).parent.parent), str(expd), Path(expd).name)
+
+    def _exp(self, td, budget_line, extra=""):
+        expd = Path(td) / "experiments" / "exp1"
+        expd.mkdir(parents=True)
+        write(expd / "EXP.md",
+              f"# EXP\nexp1\n## Compute budget\n- Budget: {budget_line}\n{extra}")
+        return expd
+
+    def _cost(self, expd, rid, units):
+        rd = Path(expd) / "runs" / rid
+        rd.mkdir(parents=True, exist_ok=True)
+        write(rd / "cost.json", json.dumps({
+            "schema": "openharness.cost/1", "run_id": rid,
+            "units": dict(units, runs=1), "report": "reported"}))
+
+    def test_within_cap_is_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td, "10 runs")
+            self._cost(expd, "r1", {})
+            self._cost(expd, "r2", {})
+            doc = budget.reconcile(str(expd), "exp1")
+            self.assertEqual(doc["schema"], "openharness.budget/1")
+            self.assertEqual(doc["spent"]["runs"], 2.0)
+            self.assertEqual(doc["remaining"]["runs"], 8.0)
+            self.assertEqual(doc["over"], [])
+            self.assertEqual(doc["verdict"], "ok")
+
+    def test_over_cap_reconciles_and_check_exits_7(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td, "2 gpu-hours")
+            self._cost(expd, "r1", {"gpu-hours": 3.0})
+            self.assertEqual(budget.cmd_reconcile(None, self._ctx(expd)), 0)
+            doc = json.loads((expd / "budget.json").read_text())
+            self.assertEqual(doc["over"], ["gpu-hours"])
+            self.assertEqual(doc["verdict"], "over")
+            self.assertLess(doc["remaining"]["gpu-hours"], 0)
+            self.assertEqual(budget.cmd_check(None, self._ctx(expd)), 7)
+
+    def test_projected_adds_estimated_cost_per_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td, "10 gpu-hours",
+                             extra="- Estimated cost per run: 2 gpu-hours\n")
+            self._cost(expd, "r1", {"gpu-hours": 3.0})
+            doc = budget.reconcile(str(expd), "exp1")
+            self.assertEqual(doc["projected"]["gpu-hours"], 5.0)
+
+    def test_waiver_is_surfaced_and_clears_the_violation(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td, "1 gpu-hours",
+                             extra="- Waiver: grant extension approved\n")
+            self._cost(expd, "r1", {"gpu-hours": 2.0})
+            doc = budget.reconcile(str(expd), "exp1")
+            self.assertEqual(doc["waiver"], "grant extension approved")
+            self.assertEqual(doc["over"], ["gpu-hours"])
+            self.assertEqual(budget.cmd_reconcile(None, self._ctx(expd)), 0)
+            self.assertEqual(budget.cmd_check(None, self._ctx(expd)), 0)
+
+    def test_check_passes_after_reconcile(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td, "10 runs")
+            self._cost(expd, "r1", {})
+            self.assertEqual(budget.cmd_reconcile(None, self._ctx(expd)), 0)
+            self.assertEqual(budget.cmd_check(None, self._ctx(expd)), 0)
+
+    def test_check_flags_missing_budget_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td, "10 runs")
+            self._cost(expd, "r1", {})
+            self.assertEqual(budget.cmd_check(None, self._ctx(expd)), 7)
+
+    def test_check_flags_stale_budget_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp(td, "10 runs")
+            self._cost(expd, "r1", {})
+            self.assertEqual(budget.cmd_reconcile(None, self._ctx(expd)), 0)
+            # a run recorded after the reconciliation makes it stale
+            self._cost(expd, "r2", {})
+            self.assertEqual(budget.cmd_check(None, self._ctx(expd)), 7)
+
+    def test_unreadable_experiment_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as td:
+            rc = subprocess.run(
+                [sys.executable, str(SKILLS / "budget.py"),
+                 "--exp", "missing", "--repo-root", td, "--check"],
+                capture_output=True)
+            self.assertEqual(rc.returncode, 2)
 
 
 class TestFinishGates(unittest.TestCase):
