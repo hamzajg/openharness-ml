@@ -68,7 +68,7 @@ deliberately, update the vendored file AND the markers in
 | Evidence bundle | `skills/run_experiment.py` (manifest/status) | `auditor` agent (hash/claim re-verify) |
 | Loop | `skills/oracle.py` (sole writer of LOOP.*) | human review of LOOP.md render |
 | Audit verdicts | `auditor` agent (writes AUDIT.md only) | `oracle.py finish` checks verdict/override |
-| Reproducibility | `skills/env_capture.py` + `run_experiment.py` (UNVERIFIED marking; split-aware data clause; environment digest) | `auditor` agent |
+| Reproducibility | `skills/env_capture.py` + `run_experiment.py` (UNVERIFIED marking; split-aware data clause; environment digest) + `skills/reproduce.py` (identity + tolerance check, `reproduction.json`) | `auditor` agent |
 | Artifacts | `run_experiment.py` manifest registration; size limits documented | `auditor` agent (hash re-verify, missing-artifact flags) |
 | Data | `skills/dataset.py` (freeze, split) + `skills/data_audit.py` (typed schema, near-dup, PII, integrity) | `auditor` agent (`data_audit.py --dataset` re-hash + split-guarantee recheck) |
 | Evaluation | `skills/oracle.py` (EVALUATE→RECORD requires a valid `evaluation.json`) + `skills/evaluate.py` (writes the record) | `auditor` agent (JSON vs runs; split; within-noise demotion) |
