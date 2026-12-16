@@ -18,12 +18,14 @@ number. Two runs whose dataset content+split hashes differ are INCOMPARABLE
 
 When `--slices <field>` names a column in the run's predictions artifact
 (kind: predictions in manifest.json, artifact-contract.md), per-slice
-metrics, the worst slice, and the max slice gap vs baseline are recorded,
-and a slice regression beyond --slice-tolerance is flagged. When a
-predictions artifact carries per-sample probabilities, ECE / Brier /
-reliability bins are recorded. Absent an artifact, those sections are
-`{"not_applicable": "<reason>"}` — a recorded fact, never a silent gap
-(evaluation-contract.md).
+metrics, a bootstrap confidence interval on each slice's delta, a
+worst-group guarantee judged against a floor declared in EXP.md
+`## Robustness`, and the max slice gap vs baseline are recorded
+(robustness-contract.md). A group below --bootstrap-min-samples is
+`undetermined`, never silently called. When a predictions artifact carries
+per-sample probabilities, ECE / Brier / reliability bins are recorded.
+Absent an artifact, those sections are `{"not_applicable": "<reason>"}` — a
+recorded fact, never a silent gap (evaluation-contract.md).
 
 Stdlib only, deterministic, no network.
 
@@ -31,6 +33,7 @@ Usage:
   evaluate.py --exp <name> --baseline <run-id[,run-id…]>
               --candidate <run-id[,run-id…]> [--metric <key>]
               [--slices <field>] [--split test] [--alpha 0.05]
+              [--bootstrap 1000] [--bootstrap-min-samples 20]
               [--out <path>] [--repo-root .]
   evaluate.py --export <track.json> --baseline <ids> --candidate <ids> \\
               --exp <name> [--out <path>]
@@ -46,8 +49,10 @@ import argparse
 import json
 import math
 import os
+import random
 import re
 import sys
+import zlib
 from datetime import datetime, timezone
 from statistics import mean, stdev
 
@@ -139,6 +144,31 @@ def group_stats(values, alpha):
         half = t_crit(n - 1, alpha) * stdev(values) / math.sqrt(n)
         ci = [m - half, m + half]
     return {"mean": m, "ci": ci, "n": n}
+
+
+def bootstrap_delta_ci(base, cand, n_boot, alpha, seed):
+    """Percentile bootstrap CI on mean(cand) - mean(base) (ADR 0004 §1).
+
+    Resamples the held-out per-sample values (many rows), never the seed
+    count (few). `seed` makes a re-run reproduce the interval exactly.
+    """
+    rng = random.Random(seed)
+    nb, nc = len(base), len(cand)
+    deltas = []
+    for _ in range(n_boot):
+        bs = sum(base[rng.randrange(nb)] for _ in range(nb)) / nb
+        cs = sum(cand[rng.randrange(nc)] for _ in range(nc)) / nc
+        deltas.append(cs - bs)
+    deltas.sort()
+    lo = deltas[max(0, int((alpha / 2.0) * n_boot))]
+    hi = deltas[min(n_boot - 1, int((1.0 - alpha / 2.0) * n_boot) - 1)]
+    return [lo, hi]
+
+
+def _dir_bounds(ci, higher_better):
+    """Direction-of-interest bounds (positive = good) from a raw-delta CI."""
+    lo, hi = ci
+    return (lo, hi) if higher_better else (-hi, -lo)
 
 
 def cohens_d(base, cand):
@@ -274,60 +304,110 @@ def sample_value(rec, metric_key):
     return None
 
 
-def slice_groups(records, field, metric_key):
-    """{slice value: [per-sample metric values]} over records carrying `field`."""
+def slice_fields(s):
+    """Field list from --slices: 'a' -> ['a'], 'a,b' -> ['a','b'] (intersection)."""
+    return [f.strip() for f in s.split(",") if f.strip()] if s else []
+
+
+def group_records(records, fields, metric_key):
+    """{field-value tuple: [per-sample metric values]} over records with all fields."""
     groups = {}
     for rec in records:
-        if not isinstance(rec, dict) or rec.get(field) is None:
+        if not isinstance(rec, dict) or any(rec.get(f) is None for f in fields):
             continue
         val = sample_value(rec, metric_key)
         if val is not None:
-            groups.setdefault(str(rec[field]), []).append(val)
+            groups.setdefault(tuple(str(rec[f]) for f in fields), []).append(val)
     return groups
 
 
-def compute_slices(base_pred, cand_pred, field, metric_key, higher_better, tol,
-                   incomparable):
-    """(slices, robustness), each a list/dict or {"not_applicable": reason}."""
+def _dir_lower(row, higher_better):
+    """Direction-of-interest lower bound of a row's delta CI, or None."""
+    if row["ci"] is None:
+        return None
+    lo, hi = row["ci"]
+    return lo if higher_better else -hi
+
+
+def _worst_group(rows, higher_better, floor):
+    """The honest headline: worst group + its floor verdict (ADR 0004 §2)."""
+    judged = [r for r in rows if r["ci"] is not None]
+    if judged:
+        worst = min(judged, key=lambda r: _dir_lower(r, higher_better))
+        low = _dir_lower(worst, higher_better)
+        verdict = "below-floor" if (floor is not None and low < floor) else "ok"
+    else:
+        worst = min(rows, key=lambda r: r["delta"] if higher_better else -r["delta"])
+        verdict = "undetermined"
+    return {
+        "field": worst["field"], "value": worst["value"], "metric": worst["metric"],
+        "delta": worst["delta"], "ci": worst["ci"],
+        "n": min(worst["baseline"]["n"], worst["candidate"]["n"]),
+        "floor": floor, "verdict": verdict,
+    }
+
+
+def _robustness_summary(rows, higher_better, tol, floor):
+    worst = _worst_group(rows, higher_better, floor)
+    return {
+        "worst_group": worst,
+        "max_slice_gap": max(abs(r["delta"]) for r in rows),
+        "tolerance": tol,
+        "regressed_slices": [r["value"] for r in rows if r["verdict"] == "regressed"],
+        "verdict": worst["verdict"],
+    }
+
+
+def compute_slices(base_pred, cand_pred, fields, metric_key, higher_better, tol,
+                   incomparable, floor=None, n_boot=1000, min_samples=20,
+                   alpha=0.05, seed_base=""):
+    """(slices, robustness) with bootstrap group CIs + worst-group guarantee.
+
+    Each row carries a percentile-bootstrap `ci` on its delta and a verdict
+    (`regressed` when the direction-of-interest upper bound is below
+    -tolerance, `improved` when the lower bound exceeds +tolerance, else
+    `within-tolerance`; `undetermined` when either side is below
+    `min_samples`). A declared `floor` (from EXP.md ## Robustness) turns the
+    worst group `below-floor` when its bound falls under it.
+    """
     if incomparable:
         na = {"not_applicable": "datasets are incomparable (dataset/split hash differs)"}
         return na, na
-    if not field:
+    fields = slice_fields(fields) if isinstance(fields, str) else list(fields or [])
+    if not fields:
         na = {"not_applicable": "no slice field declared (--slices)"}
         return na, na
     if not (base_pred and cand_pred):
         na = {"not_applicable": "no predictions artifact registered in both runs"}
         return na, na
-    bg = slice_groups(load_records(base_pred), field, metric_key)
-    cg = slice_groups(load_records(cand_pred), field, metric_key)
+    bg = group_records(load_records(base_pred), fields, metric_key)
+    cg = group_records(load_records(cand_pred), fields, metric_key)
     common = sorted(set(bg) & set(cg))
     if not common:
-        na = {"not_applicable": f"slice field '{field}' or per-sample "
+        na = {"not_applicable": f"slice field '{','.join(fields)}' or per-sample "
               f"'{metric_key}' values absent from the artifact"}
         return na, na
-    rows, deltas = [], []
-    for v in common:
-        b, c = mean(bg[v]), mean(cg[v])
+    label = ",".join(fields)
+    rows = []
+    for key in common:
+        b_vals, c_vals = bg[key], cg[key]
+        b, c = mean(b_vals), mean(c_vals)
         delta = c - b
-        perf = delta if higher_better else -delta
+        if len(b_vals) < min_samples or len(c_vals) < min_samples:
+            ci, verdict = None, "undetermined"
+        else:
+            seed = zlib.crc32(f"{seed_base}:{label}:{'|'.join(key)}".encode())
+            ci = bootstrap_delta_ci(b_vals, c_vals, n_boot, alpha, seed)
+            perf_lo, perf_hi = _dir_bounds(ci, higher_better)
+            verdict = ("regressed" if perf_hi < -tol
+                       else "improved" if perf_lo > tol else "within-tolerance")
         rows.append({
-            "field": field, "value": v, "metric": metric_key,
-            "baseline": {"mean": b, "n": len(bg[v])},
-            "candidate": {"mean": c, "n": len(cg[v])},
-            "delta": delta,
-            "verdict": ("regressed" if perf < -tol
-                        else "improved" if perf > tol else "within-tolerance"),
+            "field": label, "value": "|".join(key), "metric": metric_key,
+            "baseline": {"mean": b, "n": len(b_vals)},
+            "candidate": {"mean": c, "n": len(c_vals)},
+            "delta": delta, "ci": ci, "verdict": verdict,
         })
-        deltas.append((v, delta, perf))
-    regressed = [v for v, _, perf in deltas if perf < -tol]
-    robustness = {
-        "worst_slice": min(deltas, key=lambda x: x[2])[0],
-        "max_slice_gap": max(abs(d) for _, d, _ in deltas),
-        "tolerance": tol,
-        "regressed_slices": regressed,
-        "verdict": "slice-regression" if regressed else "ok",
-    }
-    return rows, robustness
+    return rows, _robustness_summary(rows, higher_better, tol, floor)
 
 
 def _prob_of(rec):
@@ -441,6 +521,27 @@ def exp_criteria_metrics(expd):
             continue
         metrics.append(first)
     return metrics
+
+
+def parse_robustness_plan(expd):
+    """EXP.md's '## Robustness' plan: {worst_group_floor}, or None if absent.
+
+    A declared worst-group floor is a commitment authored before the run
+    (robustness-contract.md §4); 'none' records without gating.
+    """
+    text = _read(os.path.join(expd, "EXP.md"))
+    m = re.search(r"^##\s+Robustness\b(.*?)(?=^##\s|\Z)",
+                  text, re.DOTALL | re.MULTILINE)
+    if not m:
+        return None
+    floor = None
+    fm = re.search(r"Worst-group floor\s*:\s*(.+)", m.group(1), re.IGNORECASE)
+    if fm:
+        val = fm.group(1).strip()
+        nums = re.findall(r"[-+]?\d*\.?\d+", val)
+        if val.lower() not in ("none", "n/a") and nums:
+            floor = float(nums[0])
+    return {"declared": True, "worst_group_floor": floor}
 
 
 def check(expd, repo_root=None):
@@ -631,9 +732,13 @@ def build(args):
     base_pred = find_predictions(base_dir, repo_root) if base_dir else None
     cand_pred = find_predictions(cand_dir, repo_root) if cand_dir else None
 
+    plan = parse_robustness_plan(exp_path) if exp_path else None
+    floor = plan.get("worst_group_floor") if plan else None
     slices, robustness = compute_slices(
         base_pred, cand_pred, args.slices, primary, higher_better,
-        args.slice_tolerance, incomparable)
+        args.slice_tolerance, incomparable, floor=floor,
+        n_boot=args.bootstrap, min_samples=args.bootstrap_min_samples,
+        alpha=args.alpha, seed_base=exp_name)
 
     calib = None
     for pred in (cand_pred, base_pred):
@@ -708,12 +813,15 @@ def summarize(doc):
     if isinstance(doc.get("slices"), list):
         print("\nslices:")
         for s in doc["slices"]:
+            ci = ("—" if s.get("ci") is None
+                  else f"[{s['ci'][0]:+.3g},{s['ci'][1]:+.3g}]")
             print(f"  {s['field']}={s['value']:<10} {s['metric']} "
                   f"base={s['baseline']['mean']:.4g} cand={s['candidate']['mean']:.4g} "
-                  f"Δ={s['delta']:+.3g}  {s['verdict']}")
+                  f"Δ={s['delta']:+.3g} ci={ci}  {s['verdict']}")
         r = doc["robustness"]
-        print(f"  worst slice: {r['worst_slice']}  max gap: {r['max_slice_gap']:.3g}  "
-              f"{r['verdict']}")
+        wg = r.get("worst_group", {})
+        print(f"  worst group: {wg.get('field')}={wg.get('value')} "
+              f"Δ={wg.get('delta')} floor={wg.get('floor')}  {r['verdict']}")
 
     cal = doc.get("calibration")
     if isinstance(cal, dict) and "ece" in cal:
@@ -738,9 +846,14 @@ def main():
     ap.add_argument("--candidate", help="candidate run-id[,run-id…]")
     ap.add_argument("--metric", default=None, help="restrict to one metric key")
     ap.add_argument("--slices", default=None,
-                    help="predictions-artifact column to slice by (e.g. group)")
+                    help="predictions-artifact column(s) to slice by (e.g. group, "
+                         "or a,b for their intersection)")
     ap.add_argument("--slice-tolerance", type=float, default=0.0,
                     help="allowed per-slice regression before a slice is flagged (default 0)")
+    ap.add_argument("--bootstrap", type=int, default=1000,
+                    help="bootstrap resamples per group interval (default 1000)")
+    ap.add_argument("--bootstrap-min-samples", type=int, default=20,
+                    help="min per-side samples before a group is judged (default 20)")
     ap.add_argument("--split", default="test", help="held-out split judged (default: test)")
     ap.add_argument("--alpha", type=float, default=0.05, help="significance level (default 0.05)")
     ap.add_argument("--out", default=None, help="output path (default experiments/<exp>/evaluation.json)")

@@ -73,3 +73,13 @@
 - Blocking: yes
 - Check: file:experiments/<<experiment-name>>/selection.json
 - Why: a candidate chosen as the best of K must record K, correct for it, and be confirmed on fresh data — no best-of-K artefact (selection-contract.md)
+
+## G8 — Robustness & shift recorded
+
+- Before: decide
+- Type: artifact
+- Owner: experiment-analyst
+- Resolver: agent
+- Blocking: <<yes if EXP.md declares a ## Robustness plan, else delete this gate>>
+- Check: file:experiments/<<experiment-name>>/evaluation.json
+- Why: a declared worst-group floor and shift reference must be measured before DECIDE advances — no gain that hides a group collapse on an unchecked cohort (robustness-contract.md)

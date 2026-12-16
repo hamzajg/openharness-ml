@@ -49,6 +49,19 @@ on fresh data. "none" = a single pre-registered run, no search.*
 - Select split: <<val — where trials are scored; never test>>
 - Report split: <<test — the held-out split the claim is made on>>
 
+## Robustness
+
+*Pre-registration (robustness-contract.md). Declare the robustness plan
+BEFORE running: a worst-group floor is committed, not chosen after seeing the
+result. "none" = no robustness claim is made; the loop records the gap.*
+
+- Worst-group floor: <<e.g. -0.02 delta on test — the worst group's interval
+  lower bound must clear this; "none" to record without gating>>
+- Shift features: <<covariate columns to monitor for drift, e.g. region, tenure; "none">>
+- Shift reference: <<cohort-id of the reference distribution, e.g.
+  cohort-train-2026-11; "none">>
+- Shift threshold: <<PSI above which a feature is flagged, e.g. 0.25>>
+
 ## Compute budget
 
 *Required. The oracle hard-stops TRAIN when this is exhausted. Be honest —

@@ -555,11 +555,13 @@ class TestEvaluate(unittest.TestCase):
         write(rd / "provenance.json", json.dumps(prov))
         return rd
 
-    def _args(self, root, baseline, candidate, metric=None, slices=None):
+    def _args(self, root, baseline, candidate, metric=None, slices=None,
+              bootstrap=1000, bootstrap_min_samples=20):
         return argparse.Namespace(
             exp="exp1", repo_root=str(root), export=None, baseline=baseline,
             candidate=candidate, metric=metric, split="test", alpha=0.05,
-            slices=slices, slice_tolerance=0.0)
+            slices=slices, slice_tolerance=0.0,
+            bootstrap=bootstrap, bootstrap_min_samples=bootstrap_min_samples)
 
     def _run_pred(self, root, rid, metrics, records, ref=None):
         rd = self._run(root, rid, metrics, ref=ref)
@@ -697,12 +699,14 @@ class TestEvaluate(unittest.TestCase):
             evaluate.write_json(str(out), doc)
             self.assertTrue(oracle.evaluation_ready(str(out.parent))[0])
 
-    def test_slices_flag_regression(self):
+    def _group_recs(self, group, n, correct):
+        return [{"y_true": 1, "y_pred": 1 if correct else 0, "group": group}
+                for _ in range(n)]
+
+    def test_slices_bootstrap_ci_and_worst_group(self):
         with tempfile.TemporaryDirectory() as td:
-            b_recs = [{"y_true": 1, "y_pred": 1, "group": "a"},
-                      {"y_true": 1, "y_pred": 1, "group": "b"}]
-            c_recs = [{"y_true": 1, "y_pred": 1, "group": "a"},
-                      {"y_true": 1, "y_pred": 0, "group": "b"}]
+            b_recs = self._group_recs("a", 30, True) + self._group_recs("b", 30, True)
+            c_recs = self._group_recs("a", 30, True) + self._group_recs("b", 30, False)
             self._run_pred(td, "b0", {"accuracy": 1.0}, b_recs)
             self._run_pred(td, "c0", {"accuracy": 0.5}, c_recs)
             doc = evaluate.build(
@@ -710,9 +714,44 @@ class TestEvaluate(unittest.TestCase):
             rows = {s["value"]: s for s in doc["slices"]}
             self.assertEqual(rows["a"]["verdict"], "within-tolerance")
             self.assertEqual(rows["b"]["verdict"], "regressed")
-            self.assertEqual(doc["robustness"]["verdict"], "slice-regression")
-            self.assertIn("b", doc["robustness"]["regressed_slices"])
-            self.assertEqual(doc["robustness"]["worst_slice"], "b")
+            self.assertIsNotNone(rows["b"]["ci"])
+            self.assertLess(rows["b"]["ci"][1], 0.0)  # interval clears the tolerance
+            r = doc["robustness"]
+            self.assertIn("b", r["regressed_slices"])
+            self.assertEqual(r["worst_group"]["value"], "b")
+            self.assertIsNone(r["worst_group"]["floor"])
+            self.assertEqual(r["verdict"], "ok")  # no floor -> recorded, not gated
+
+    def test_worst_group_below_floor(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "EXP.md", "# EXP — exp1\n## Hypothesis\nx\n"
+                  "## Robustness\n- Worst-group floor: -0.02 delta on test\n"
+                  "## Compute budget\n- Budget: 10 runs\n")
+            b_recs = self._group_recs("a", 30, True) + self._group_recs("b", 30, True)
+            c_recs = self._group_recs("a", 30, True) + self._group_recs("b", 30, False)
+            self._run_pred(td, "b0", {"accuracy": 1.0}, b_recs)
+            self._run_pred(td, "c0", {"accuracy": 0.5}, c_recs)
+            doc = evaluate.build(
+                self._args(td, "b0", "c0", metric="accuracy", slices="group"))
+            wg = doc["robustness"]["worst_group"]
+            self.assertEqual(wg["value"], "b")
+            self.assertEqual(wg["floor"], -0.02)
+            self.assertEqual(wg["verdict"], "below-floor")
+            self.assertEqual(doc["robustness"]["verdict"], "below-floor")
+
+    def test_slices_small_group_undetermined(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._run_pred(td, "b0", {"accuracy": 1.0},
+                           [{"y_true": 1, "y_pred": 1, "group": "a"}])
+            self._run_pred(td, "c0", {"accuracy": 0.0},
+                           [{"y_true": 1, "y_pred": 0, "group": "a"}])
+            doc = evaluate.build(
+                self._args(td, "b0", "c0", metric="accuracy", slices="group"))
+            self.assertEqual(doc["slices"][0]["verdict"], "undetermined")
+            self.assertIsNone(doc["slices"][0]["ci"])
+            self.assertEqual(doc["robustness"]["worst_group"]["verdict"], "undetermined")
+            self.assertEqual(doc["robustness"]["verdict"], "undetermined")
 
     def test_slices_absent_predictions_not_applicable(self):
         with tempfile.TemporaryDirectory() as td:
