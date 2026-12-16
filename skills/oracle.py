@@ -49,6 +49,10 @@ SHIFT_VERDICTS = {"shifted", "stable"}
 # reproduction artifact (normative home: SELF/blocks/reproducibility-contract.md;
 # written by skills/reproduce.py).
 REPRODUCTION_SCHEMA = "openharness.reproduction/1"
+# per-run compute cost record (normative home: docs/adr/0006-compute-budget-enforcement.md;
+# written by oracle.py record from --cost and metrics.json).
+COST_SCHEMA = "openharness.cost/1"
+COST_UNITS = ("gpu-hours", "cpu-hours")  # reportable units; "runs" is implicit
 
 
 # ---------- parsing helpers ----------
@@ -121,6 +125,85 @@ def parse_budget(exp_md):
         key = "runs" if unit.startswith("run") or unit.startswith("iter") else unit.replace("_", "-")
         budget[key] = float(amount)
     return budget or None
+
+
+def validate_cost(reported):
+    """Validate a `--cost` object -> ({unit: amount}, None) or (None, error).
+
+    Only known units are accepted, every value is a number `>= 0`, and `runs`
+    is implicit (one per recorded run) and may not be passed — an unknown unit
+    or a negative is a usage error, never a silently-ignored key
+    (ADR 0006 §2).
+    """
+    if reported is None:
+        return {}, None
+    if not isinstance(reported, dict):
+        return None, "--cost must be a JSON object"
+    units = {}
+    for key, val in reported.items():
+        if key == "runs":
+            return None, "'runs' is implicit (one per recorded run) and must not be passed"
+        if key not in COST_UNITS:
+            return None, (f"unknown cost unit '{key}' "
+                          f"(known: runs, {', '.join(COST_UNITS)})")
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None, f"cost for '{key}' must be a number"
+        if val < 0:
+            return None, f"cost for '{key}' must be >= 0"
+        units[key] = float(val)
+    return units, None
+
+
+def read_wall_seconds(expd, run_id):
+    """A run's recorded wall time (metrics.json `_wall_seconds`), or None."""
+    metrics = read_json(os.path.join(expd, "runs", run_id, "metrics.json"))
+    if isinstance(metrics, dict):
+        v = metrics.get("_wall_seconds")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return v
+    return None
+
+
+def record_cost(expd, run_id, units, wall_seconds):
+    """Write `runs/<run-id>/cost.json` (schema openharness.cost/1, ADR 0006 §1).
+
+    `units.runs` is always 1; a run recorded without a reported unit is
+    `report: unreported` — an explicit "not reported", never a silent zero.
+    """
+    doc = {
+        "schema": COST_SCHEMA,
+        "run_id": run_id,
+        "units": dict(units, runs=1),
+        "wall_seconds": wall_seconds,
+        "report": "reported" if units else "unreported",
+    }
+    path = os.path.join(expd, "runs", run_id, "cost.json")
+    with open(path, "w") as f:
+        json.dump(doc, f, indent=2, sort_keys=True)
+        f.write("\n")
+    return doc
+
+
+def derive_ledger(expd, state):
+    """The compute ledger derived from the recorded runs' cost.json (ADR 0006 §3).
+
+    `runs` = the number of recorded runs; gpu-hours/cpu-hours = the sum of
+    those units across the recorded runs' cost records. One source of truth,
+    derived from the run directories — never hand-maintained.
+    """
+    ledger = {"runs": 0.0, "gpu-hours": 0.0, "cpu-hours": 0.0}
+    for r in state.get("runs", []):
+        rid = r.get("run_id")
+        if not rid:
+            continue
+        ledger["runs"] += 1
+        doc = read_json(os.path.join(expd, "runs", rid, "cost.json"))
+        units = (doc or {}).get("units") or {}
+        for u in COST_UNITS:
+            v = units.get(u)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                ledger[u] += v
+    return ledger
 
 
 def load_state(expd):
@@ -694,21 +777,22 @@ def cmd_record(args, ctx):
     if not disk[run_id]["completed"]:
         print(f"error: run {run_id} has no manifest.json — not finished", file=sys.stderr)
         return 2
+    units, err = validate_cost(args.cost)
+    if err:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
     for r in state.get("runs", []):
         if r.get("run_id") == run_id:
             print(f"run {run_id} already recorded")
             return 0
+    record_cost(expd, run_id, units, read_wall_seconds(expd, run_id))
     state.setdefault("runs", []).append({
         "run_id": run_id,
         "state": disk[run_id]["status"] or "UNKNOWN",
         "note": args.note or "",
         "updated": utcnow(),
     })
-    state["compute_used"]["runs"] = state["compute_used"].get("runs", 0) + 1
-    if args.cost:
-        for unit in ("gpu-hours", "cpu-hours"):
-            if unit in args.cost:
-                state["compute_used"][unit] = state["compute_used"].get(unit, 0.0) + args.cost[unit]
+    state["compute_used"] = derive_ledger(expd, state)
     event(state, f"record run {run_id} ({disk[run_id]['status']})")
     save_state(expd, state)
     print(f"recorded {run_id}")
@@ -873,7 +957,8 @@ def main():
     p.add_argument("--run", required=True)
     p.add_argument("--note", default=None)
     p.add_argument("--cost", default=None,
-                   help="JSON object e.g. '{\"gpu-hours\": 1.5}'")
+                   help="JSON object of reported cost, e.g. '{\"gpu-hours\": 1.5}' "
+                        "(known units: gpu-hours, cpu-hours; runs is implicit)")
 
     p = sub.add_parser("decide", help="record DECIDE outcome")
     p.add_argument("--outcome", required=True, choices=sorted(DECISIONS))
