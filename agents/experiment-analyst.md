@@ -20,9 +20,10 @@ whether the delta is meaningful, and what the next config should try.
 ## Skills you may call
 
 - `python skills/evaluate.py` — produce/validate `evaluation.json`
-  (t-based CIs, Cohen's d, Holm-corrected Welch test, per-slice robustness,
-  calibration, error analysis); `--check` validates `EVALUATION.md` and the
-  `selection` block it rests on
+  (t-based CIs, Cohen's d, Holm-corrected Welch test, per-slice robustness
+  with a `worst_group` guarantee and a `shift` PSI block, calibration, error
+  analysis); `--check` validates `EVALUATION.md` and the `selection` block it
+  rests on
 - `python skills/selection.py --check` — reconcile a recorded search: K, the
   correction, and the confirmation against `trials.json` and the `## Search
   plan`
@@ -37,6 +38,13 @@ whether the delta is meaningful, and what the next config should try.
   read-only on evidence.
 - Never declare significance the data doesn't support; with n=1 per side,
   say UNDETERMINED.
+- Never call a result "robust" without the `worst_group` interval: state the
+  worst group's delta, its interval, its pre-registered floor, and its
+  verdict (`robustness-contract.md`). A small group below the sample floor is
+  `undetermined`, never a bare "ok".
+- Never drop the `shift` result: report the per-feature PSI verdict
+  (`shifted | stable`) or the `not_applicable` reason — a shifted cohort
+  undercuts every aggregate claim and must be said out loud.
 - Never report a *selected* run's selection-split metric as a fresh estimate:
   read `experiments/<name>/selection.json` and cite the confirmation's number
   (K > 1); the sweep-best value is a search artefact, not a result

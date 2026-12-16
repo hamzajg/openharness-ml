@@ -48,8 +48,10 @@ Usage:
 
 `--check` validates experiments/<name>/EVALUATION.md against the contract:
 the required sections are present, every metric / run-id / EXP.md success
-criterion in evaluation.json appears in the prose. Exit 0 compliant, 1 on
-violation. Otherwise exit 0 on success; 2 on usage/data error.
+criterion in evaluation.json appears in the prose, and — when EXP.md
+declares a `## Robustness` plan — a worst-group line and a shift line are
+stated. Exit 0 compliant, 1 on violation. Otherwise exit 0 on success; 2 on
+usage/data error.
 """
 
 import argparse
@@ -740,6 +742,28 @@ def check(expd, repo_root=None):
     for metric in exp_criteria_metrics(expd):
         if metric not in text:
             problems.append(f"EXP.md success criterion '{metric}' absent from EVALUATION.md")
+    problems.extend(robustness_consistency(expd, text))
+    return problems
+
+
+def robustness_consistency(expd, text):
+    """When EXP.md declares a `## Robustness` plan, EVALUATION.md must state it.
+
+    A declared plan commits the experiment to a worst-group result and a shift
+    result; the prose must surface both — the worst-group line and the shift
+    line (or `not applicable — <reason>`). Absent a declared plan this is a
+    no-op (robustness-contract.md §4-§5).
+    """
+    if not parse_robustness_plan(expd):
+        return []
+    low = text.lower()
+    problems = []
+    if "worst-group" not in low and "worst group" not in low:
+        problems.append("EXP.md declares a '## Robustness' plan but EVALUATION.md "
+                        "states no worst-group result (robustness-contract.md)")
+    if "shift" not in low:
+        problems.append("EXP.md declares a '## Robustness' plan but EVALUATION.md "
+                        "states no shift result (robustness-contract.md)")
     return problems
 
 

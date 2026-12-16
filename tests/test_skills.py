@@ -309,6 +309,116 @@ class TestEvaluationContract(unittest.TestCase):
             self.assertTrue(oracle.evaluation_ready(str(expd))[0])
 
 
+class TestRobustnessContract(unittest.TestCase):
+    """A declared robustness plan must be recorded before DECIDE advances (ADR 0004)."""
+
+    def _ctx(self, expd):
+        return (str(Path(expd).parent.parent), str(expd), Path(expd).name)
+
+    def _exp_with_plan(self, td):
+        expd = make_exp(td)
+        write(expd / "EXP.md", "# EXP — exp1\n## Hypothesis\nx\n"
+              "## Robustness\n- Worst-group floor: -0.02 delta on test\n"
+              "- Shift features: region\n- Shift reference: c-ref\n"
+              "- Shift threshold: 0.25\n## Compute budget\n- Budget: 10 runs\n")
+        return expd
+
+    def _valid_eval(self, extra=None):
+        ev = {"schema": oracle.EVAL_SCHEMA, "experiment": "exp1",
+              "baseline": ["b1"], "candidates": ["c0"],
+              "comparisons": [{"metric": "accuracy", "split": "test",
+                               "verdict": "improved"}]}
+        ev.update(extra or {})
+        return ev
+
+    def test_robustness_ready_noop_without_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)  # no '## Robustness' section
+            write(expd / "evaluation.json", json.dumps(self._valid_eval()))
+            ok, _ = oracle.robustness_ready(str(expd))
+            self.assertTrue(ok)
+
+    def test_robustness_ready_refuses_unrecorded_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            write(expd / "evaluation.json", json.dumps(self._valid_eval()))
+            ok, why = oracle.robustness_ready(str(expd))
+            self.assertFalse(ok)
+            self.assertIn("worst_group", why)
+
+    def test_robustness_ready_accepts_recorded_plan(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            write(expd / "evaluation.json", json.dumps(self._valid_eval({
+                "robustness": {"worst_group": {"verdict": "ok"}},
+                "shift": {"reference": "c-ref", "verdict": "stable"}})))
+            ok, why = oracle.robustness_ready(str(expd))
+            self.assertTrue(ok, why)
+
+    def test_robustness_ready_accepts_not_applicable(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            write(expd / "evaluation.json", json.dumps(self._valid_eval({
+                "robustness": {"not_applicable": "no predictions artifact"},
+                "shift": {"not_applicable": "no shift reference declared"}})))
+            ok, why = oracle.robustness_ready(str(expd))
+            self.assertTrue(ok, why)
+
+    def test_decide_advance_refused_without_recorded_robustness(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            write(expd / "evaluation.json", json.dumps(self._valid_eval()))
+            args = argparse.Namespace(outcome="advance", note="x")
+            self.assertEqual(oracle.cmd_decide(args, self._ctx(expd)), 2)
+
+    def test_decide_advance_ok_with_recorded_robustness(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            write(expd / "evaluation.json", json.dumps(self._valid_eval({
+                "robustness": {"worst_group": {"verdict": "below-floor"}},
+                "shift": {"reference": "c-ref", "verdict": "shifted"}})))
+            args = argparse.Namespace(outcome="advance", note="x")
+            self.assertEqual(oracle.cmd_decide(args, self._ctx(expd)), 0)
+
+    def test_check_flags_missing_robustness_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = self._exp_with_plan(td)
+            body = ["# EVAL", "## Comparison", "accuracy b1 c0",
+                    "## Significance", "## Criteria", "## Per-slice",
+                    "## Calibration", "## Error analysis", "## Verdict"]
+            write(expd / "EVALUATION.md", "\n".join(body) + "\n")
+            problems = evaluate.check(str(expd))
+            self.assertTrue(any("worst-group" in p for p in problems))
+            self.assertTrue(any("shift" in p for p in problems))
+            # surfacing both lines clears the check
+            body.insert(6, "Worst group: b Δ=-0.06 · Shift: stable")
+            write(expd / "EVALUATION.md", "\n".join(body) + "\n")
+            problems = evaluate.check(str(expd))
+            self.assertFalse(any("worst-group" in p for p in problems))
+            self.assertFalse(any("shift result" in p for p in problems))
+
+    def test_g8_blocks_decide(self):
+        with tempfile.TemporaryDirectory() as td:
+            expd = make_exp(td)
+            write(expd / "GATES.md", "# GATES\n"
+                  "## G8 — Robustness & shift recorded\n"
+                  "- Before: decide\n- Type: artifact\n- Blocking: yes\n"
+                  "- Check: file:experiments/exp1/evaluation.json\n")
+            st = oracle.load_state(str(expd))
+            st["state"] = "RECORD"
+            oracle.save_state(str(expd), st)
+            gates = oracle.parse_gates((expd / "GATES.md").read_text())
+            directive, nxt = oracle.derive(str(expd), oracle.load_state(str(expd)),
+                                           gates, oracle.scan_runs(str(expd)))
+            self.assertIsNone(nxt)
+            self.assertIn("G8", directive)
+            st = oracle.load_state(str(expd))
+            st["gates"]["G8"] = {"status": "met", "evidence": "x", "updated": "t"}
+            directive, nxt = oracle.derive(str(expd), st, gates,
+                                           oracle.scan_runs(str(expd)))
+            self.assertEqual(nxt, "DECIDE")
+
+
 class TestSelectionContract(unittest.TestCase):
     """selection.py + oracle: a search must be recorded before DECIDE advances (ADR 0003)."""
 

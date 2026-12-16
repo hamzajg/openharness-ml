@@ -42,6 +42,10 @@ EVAL_VERDICTS = {"improved", "regressed", "within-noise", "incomparable", "undet
 # the ledger/record are written by skills/selection.py).
 TRIALS_SCHEMA = "openharness.trials/1"
 SELECTION_SCHEMA = "openharness.selection/1"
+# robustness blocks (normative home: SELF/blocks/robustness-contract.md; the
+# numbers are filled by skills/evaluate.py).
+ROBUSTNESS_VERDICTS = {"ok", "below-floor", "undetermined", "not_applicable"}
+SHIFT_VERDICTS = {"shifted", "stable"}
 
 
 # ---------- parsing helpers ----------
@@ -325,6 +329,49 @@ def selection_ready(expd):
             if c not in disk or not disk[c].get("completed"):
                 return False, f"confirmation run {c} is not a COMPLETE run on disk"
     return True, "selection present and valid"
+
+
+def _not_applicable(block):
+    """True when `block` is a recorded `{"not_applicable": "<reason>"}`."""
+    return (isinstance(block, dict)
+            and isinstance(block.get("not_applicable"), str)
+            and block["not_applicable"].strip() != "")
+
+
+def robustness_ready(expd):
+    """True when a declared robustness plan is recorded, or not applicable.
+
+    When `EXP.md` declares a `## Robustness` section, `evaluation.json` must
+    carry a `robustness.worst_group` with a verdict and a `shift` block with a
+    verdict (`shifted | stable`) — or an explicit `not_applicable` reason for
+    either (absence is a recorded fact, never a silent gap). Absent a declared
+    plan the guard is a no-op (robustness-contract.md §4-§5).
+    """
+    exp_md = read_text(os.path.join(expd, "EXP.md"))
+    if not re.search(r"^##\s+Robustness\b", exp_md, re.MULTILINE):
+        return True, "robustness not declared (no '## Robustness' section)"
+    ev = read_json(os.path.join(expd, "evaluation.json"))
+    if ev is None:
+        return False, ("evaluation.json missing or unparseable while a "
+                       "'## Robustness' plan is declared")
+    rob = ev.get("robustness")
+    if not _not_applicable(rob):
+        wg = rob.get("worst_group") if isinstance(rob, dict) else None
+        if not isinstance(wg, dict):
+            return False, ("evaluation.json needs robustness.worst_group while a "
+                           "'## Robustness' plan is declared (robustness-contract.md)")
+        if wg.get("verdict") not in ROBUSTNESS_VERDICTS:
+            return False, (f"robustness.worst_group.verdict must be one of "
+                           f"{sorted(ROBUSTNESS_VERDICTS)} (robustness-contract.md)")
+    shift = ev.get("shift")
+    if not _not_applicable(shift):
+        if not isinstance(shift, dict):
+            return False, ("evaluation.json needs a shift block while a "
+                           "'## Robustness' plan is declared (robustness-contract.md)")
+        if shift.get("verdict") not in SHIFT_VERDICTS:
+            return False, (f"shift.verdict must be one of {sorted(SHIFT_VERDICTS)} "
+                           "or a not_applicable reason (robustness-contract.md)")
+    return True, "robustness plan recorded"
 
 
 def gate_blockers(state, gates, upto_state):
@@ -630,6 +677,11 @@ def cmd_decide(args, ctx):
             print(f"error: advance requires a valid selection.json ({why}) "
                   "— selection-contract.md", file=sys.stderr)
             return 2
+        ok, why = robustness_ready(expd)
+        if not ok:
+            print(f"error: advance requires the declared robustness plan "
+                  f"recorded ({why}) — robustness-contract.md", file=sys.stderr)
+            return 2
     state["decision"] = {"outcome": args.outcome, "note": args.note, "updated": utcnow()}
     event(state, f"decide: {args.outcome} — {args.note}")
     save_state(expd, state)
@@ -721,6 +773,10 @@ def cmd_finish(args, ctx):
         if not ok:
             problems.append(f"advance requires a valid selection.json ({why}) "
                             "— selection-contract.md")
+        ok, why = robustness_ready(expd)
+        if not ok:
+            problems.append(f"advance requires the declared robustness plan "
+                            f"recorded ({why}) — robustness-contract.md")
     if problems:
         for p in problems:
             print(f"cannot finish: {p}", file=sys.stderr)
